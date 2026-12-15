@@ -1,5 +1,76 @@
 # @workers-powertools/hono
 
+## 1.0.0
+
+### Major Changes
+
+- 6883974: Hono 1.0 ships one middleware for each of the logger, metrics and idempotency packages: `injectLogger`, `injectMetrics` and `injectIdempotency`.
+
+  `injectLogger(options)` creates one logger per request as `c.var.log` (type `LoggerVariables`) and emits it once after the handler with the template of the route whose handler answered, the response status and `c.error`. It no longer takes a `Logger` instance or the `wideEvent` option. `injectLogger` and `injectMetrics` now work without an `ExecutionContext`, as under `app.request()` (#4), and `injectMetrics` resolves `route` the same way instead of reading the removed `c.req.routePath`. The peer range is now `hono@^4.10.0 || ^5.0.0` and `@workers-powertools/logger@^1.0.0`; on Hono 4 `route` is the last matched route, not the route that answered. The package no longer lists `@workers-powertools/commons` as a peer. Fixes #5.
+
+- 926d52b: Metrics 1.0: declared dimensions, one recorder per request, Analytics Engine first.
+
+  `injectMetrics(metrics, { backendFactory })` becomes `injectMetrics({ definitions, backend })`. It creates the recorder as `c.var.metrics` (type `MetricsVariables<typeof definitions>`), and no longer falls back to `env.METRICS_PIPELINE`. `request_duration` and `request_count` are recorded only with `requestMetrics: true`; then two data points of the backend's limit are kept for them, the request is recorded as status `500` when `next()` throws, and the two names are reserved. `MetricsVariables` no longer types those two names on `c.var.metrics`. Registered after `injectLogger`, `injectMetrics` uses `c.var.log.requestId`, so data points and the log line share one ID. The handler's points are flushed even when `next()` throws, and `c.var.metrics.add()` after the flush is dropped with one warning.
+
+  Before:
+
+  ```ts
+  app.use(
+    injectMetrics(metrics, {
+      backendFactory: (env) =>
+        new PipelinesBackend({ binding: env.METRICS_PIPELINE }),
+    })
+  );
+  ```
+
+  After:
+
+  ```ts
+  app.use(
+    injectMetrics({
+      definitions,
+      backend: (env: Env) =>
+        new AnalyticsEngineBackend({ binding: env.METRICS }),
+    })
+  );
+  app.post("/orders", (c) => {
+    c.var.metrics.add("orderPlaced", 1, { region: "eu" });
+    return c.json({ ok: true });
+  });
+  ```
+
+  The peer range is now `@workers-powertools/metrics@^1.0.0`.
+
+- 0081293: Make idempotency correct enough for 1.0.
+
+  Breaking changes:
+
+  - `injectIdempotency` no longer requires `config`. It takes `expiresAfterSeconds`, `inProgressExpiresAfterSeconds` and `payloadValidationEnabled` directly. A `config` is still accepted for its two lifetimes, but its `payloadValidationEnabled` is ignored: the request fingerprint is on unless you pass `payloadValidationEnabled: false` to `injectIdempotency`.
+  - With the fingerprint on, `injectIdempotency` reads the request body from a clone of `c.req.raw` to hash it, so the body is buffered in memory. Handlers can still read it any way, including `c.req.raw.json()`.
+
+  Other changes:
+
+  - `injectIdempotency` stores only responses with a status below 400. A 4xx or 5xx response, a thrown error, or an error that `onError` turned into a 2xx releases the key so a retry runs the handler; before, they were stored and replayed.
+  - Replays return the stored status, all headers except `Set-Cookie`, and the body byte for byte; before, only the content type was kept, binary bodies were corrupted, and a stored 204 failed with a 500.
+  - The middleware's 409, 422 and 500 answers are JSON with an `error` message and a stable `code`: `idempotency_in_progress`, `idempotency_response_not_stored`, `idempotency_request_mismatch` and `idempotency_record_unreadable`. Clients should branch on `code`, and stop retrying on `idempotency_response_not_stored`, because the request succeeded.
+  - A key reused with a different method, path, query string or body gets 422; before, the middleware hashed only the key, so validation never caught anything.
+  - A stored record or response that cannot be read gets a 500 with its own JSON message and the code `idempotency_record_unreadable`, and the handler does not run. Storage outages still reach `onError`.
+  - A response too large to store, or whose write failed twice, is returned to the first request, and its status and headers are stored without the body. Later requests with the key get 409 with the code `idempotency_response_not_stored` and the first response's `Location` header, and the handler does not run again until `expiresAfterSeconds` has passed. Before, retries got the in-progress 409 until `inProgressExpiresAfterSeconds` passed and then ran the handler again.
+  - Responses stored by 0.x are still replayed until they expire.
+  - The peer range for `@workers-powertools/idempotency` is now `^1.0.0`.
+
+### Patch Changes
+
+- ed462cf: The README now configures Workers with `cloudflare.config.ts` and uses the `cf` CLI instead of Wrangler.
+
+- Updated dependencies [ed462cf]
+- Updated dependencies [0081293]
+- Updated dependencies [6883974]
+- Updated dependencies [926d52b]
+  - @workers-powertools/logger@1.0.0
+  - @workers-powertools/metrics@1.0.0
+  - @workers-powertools/idempotency@1.0.0
+
 ## 0.4.0
 
 ### Minor Changes

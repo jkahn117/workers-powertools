@@ -1,5 +1,50 @@
 # @workers-powertools/metrics
 
+## 1.0.0
+
+### Major Changes
+
+- 926d52b: Metrics 1.0: declared dimensions, one recorder per request, Analytics Engine first.
+
+  A module-scope `Metrics` instance shared its buffer, correlation ID and `flush()` between overlapping requests, and the Analytics Engine backend placed dimensions by key order, so the same dimension could land in different columns. Declare each metric once with `defineMetrics()` and create a recorder per request with `createMetrics()`. Every data point writes each declared dimension to the same column, `""` for a missing one; an undeclared dimension is ignored with one warning, and only own properties of the dimensions and `defaultDimensions` are read. `defineMetrics()` returns a frozen copy, and `createMetrics()` accepts only that object: with any other, every data point is dropped with one warning. A value that is not a finite number is dropped with one warning per metric. Analytics Engine keeps the first 250 data points per recorder and warns once with the number dropped. The request ID is cut to 128 characters. `flush()` never rejects. The package no longer depends on `@workers-powertools/commons`.
+
+  Before:
+
+  ```ts
+  const metrics = new Metrics({ namespace: "shop", serviceName: "checkout" });
+  // in fetch
+  metrics.setBackend(new AnalyticsEngineBackend({ binding: env.METRICS }));
+  metrics.setCorrelationId(requestId);
+  metrics.addMetric("orderPlaced", MetricUnit.Count, 1, { region: "eu" });
+  ctx.waitUntil(metrics.flush());
+  ```
+
+  After:
+
+  ```ts
+  const definitions = defineMetrics({
+    orderPlaced: { unit: MetricUnit.Count, dimensions: ["region"] },
+  });
+  // in fetch
+  const metrics = createMetrics({
+    definitions,
+    backend: new AnalyticsEngineBackend({ binding: env.METRICS }),
+    namespace: "shop",
+    service: "checkout",
+    request, // requestId from x-request-id or cf-ray; or pass requestId
+  });
+  metrics.add("orderPlaced", 1, { region: "eu" });
+  ctx.waitUntil(metrics.flush());
+  ```
+
+  Removed: the `Metrics` class, `setBackend`, `setCorrelationId`, `addMetric`, `flushSync`, `autoFlush`, the `serviceName` option (now `service`) and `MetricsBackend.writeSync`. `MetricsBackend.write` receives `dimensions` as ordered `[name, value]` pairs and `MetricContext` has `service` and `requestId`. The namespace falls back to `env.POWERTOOLS_METRICS_NAMESPACE` instead of a global. The Analytics Engine layout is `index1` metric name, `blob1` to `blob5` namespace, service, metric, unit and requestId, then the declared dimensions, and `double1` the value; queries written against the old layout need their blob numbers checked. The Pipelines record is unchanged except that `dimensions` now holds every declared dimension; it still names the request ID `correlation_id`. The docs set up Basin Pipelines with the `cf` CLI and bind the stream by its ID.
+
+### Patch Changes
+
+- ed462cf: The READMEs and the metrics Pipelines guide now configure Workers with `cloudflare.config.ts` and use the `cf` CLI instead of Wrangler. The Basin SQL query in `PIPELINES_SETUP.md` calls the Basin SQL REST API, because `cf` has no command for it, and the guide creates the bucket, stream, sink and pipeline one command at a time, since `cf` has no setup wizard.
+
+  `AnalyticsEngineBackend` and `PipelinesBackend` reword the error they raise when the binding is undefined, which the metrics recorder reports in its `console.warn`: it now names `bindings.analyticsEngineDataset()` or `bindings.pipeline({ streamId })` in `cloudflare.config.ts` instead of the Wrangler configuration keys. Nothing else changes.
+
 ## 0.4.0
 
 ### Minor Changes
