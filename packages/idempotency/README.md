@@ -214,7 +214,7 @@ Expired rows are not deleted; a later claim on the same key overwrites them. To 
 
 ### `KVPersistenceLayer({ binding, keyPrefix? })`
 
-Records are stored as JSON under `${keyPrefix}:${key}` (`keyPrefix` defaults to `idempotency`). The KV TTL is the record's remaining lifetime, at least 60 seconds because KV rejects less; the stored `expiresAt` decides when a record stops counting. See the KV limit above.
+Records are stored as JSON under `${keyPrefix}:<hash>`, where `<hash>` is the hex SHA-256 of the key and `keyPrefix` defaults to `idempotency`. To find the record for a key, hash it first: `printf %s "$KEY" | shasum -a 256`. The KV TTL is the record's remaining lifetime, at least 60 seconds because KV rejects less; the stored `expiresAt` decides when a record stops counting. See the KV limit above.
 
 KV allows [one write per key per second](https://developers.cloudflare.com/kv/api/write-key-value-pairs/#limits-to-kv-writes-to-the-same-key) and rejects more with `429 Too Many Requests`:
 
