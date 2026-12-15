@@ -8,7 +8,7 @@
  * Run: pnpm test (from this directory)
  */
 
-import { SELF } from "cloudflare:test";
+import { SELF, env } from "cloudflare:test";
 import { describe, it, expect } from "vitest";
 
 describe("Items API", () => {
@@ -68,6 +68,22 @@ describe("Items API", () => {
 
   describe("Idempotency (after Step 4)", () => {
     it.todo("second POST with same Idempotency-Key returns 200 with stored result");
-    it.todo("second POST with same key while first is in-progress returns 409");
+    it("second POST with same key while first is in-progress returns 409", async () => {
+      // A claim another request holds: the record key is the SHA-256 of the Idempotency-Key value.
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("busy-1"));
+      const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      await env.IDEMPOTENCY_KV.put(
+        `idempotency:${hash}`,
+        JSON.stringify({ idempotencyKey: hash, status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 }),
+      );
+
+      const response = await SELF.fetch("http://example.com/items", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": "busy-1" },
+        body: JSON.stringify({ name: "Widget" }),
+      });
+
+      expect(response.status).toBe(409);
+    });
   });
 });

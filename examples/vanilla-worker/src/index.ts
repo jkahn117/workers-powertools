@@ -27,7 +27,12 @@ import { createLogger } from "@workers-powertools/logger";
 import type { Logger } from "@workers-powertools/logger";
 import { Metrics, MetricUnit, PipelinesBackend } from "@workers-powertools/metrics";
 import type { PipelineBinding } from "@workers-powertools/metrics";
-import { makeIdempotent, IdempotencyConfig } from "@workers-powertools/idempotency";
+import {
+  makeIdempotent,
+  IdempotencyConfig,
+  IdempotencyConflictError,
+  IdempotencyPayloadMismatchError,
+} from "@workers-powertools/idempotency";
 import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
 export interface Env {
@@ -109,7 +114,22 @@ async function route(request: Request, method: string, path: string, env: Env, l
     }
     persistenceLayer ??= new KVPersistenceLayer({ binding: env.IDEMPOTENCY_KV });
     const idempotencyKey = request.headers.get("Idempotency-Key") ?? body.name;
-    const item = await createItemIdempotent({ idempotencyKey, name: body.name });
+    let item: Item;
+    try {
+      item = await createItemIdempotent({ idempotencyKey, name: body.name });
+    } catch (error) {
+      // A duplicate of a request still running: the client should retry later with the same key.
+      if (error instanceof IdempotencyConflictError) {
+        log.warn("Item not created: a request with this key is in progress");
+        return new Response("A request with this Idempotency-Key is already being processed", { status: 409 });
+      }
+      // Only with payloadValidationEnabled: the key was used for a different item.
+      if (error instanceof IdempotencyPayloadMismatchError) {
+        log.warn("Item not created: key reused with a different payload");
+        return new Response("This Idempotency-Key was already used with a different request", { status: 422 });
+      }
+      throw error;
+    }
     log.set({ item: { id: item.id } });
     log.info("Item created");
     return Response.json(item, { status: 201 });
