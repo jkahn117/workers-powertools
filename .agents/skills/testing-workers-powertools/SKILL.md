@@ -34,7 +34,7 @@ Done when `dev.log` shows the local URL. Log lines appear in `dev.log`, never in
 | Request | Expected response | Expected line |
 | --- | --- | --- |
 | `POST /items` with `Idempotency-Key: k1`, `x-request-id: r1` and body `{"name":"Widget"}` | 201 | `"message":"Item created"`, `"requestId":"r1"`, `item.id` |
-| The same request again | 201, same body | No `"Item created"`: the stored response was replayed and the handler did not run |
+| The same request again | 201, same body | Hono: no `"Item created"`, because the stored response was replayed and the handler did not run. Vanilla: `"Item created"` again, because it logs after `makeIdempotent` returns the stored item; `itemCreated` is not recorded twice |
 | `POST /items` with body `{}` | 400 | `"level":"warn"` |
 | `GET /items/does-not-exist` | 404 | `"level":"warn"`, `"route":"/items/:id"` |
 | `POST /items/does-not-exist/archive` (Hono only) | 200 | `"level":"warn"` on a 200 |
