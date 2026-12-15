@@ -35,6 +35,7 @@ Observability and reliability libraries for Cloudflare Workers: a request-scoped
 
 - When a package changes, update its `README.md` and add a changeset (`pnpm changeset`).
 - Use pnpm only.
+- Node is `^22.23.0 || ^24.22.0 || ^26.12.0` (`engines` in the root `package.json`): the range `cf` supports, which is narrower than Vite+'s. Widen it only when `npm view cf engines` does.
 
 ## Toolchain
 

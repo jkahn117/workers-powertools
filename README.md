@@ -452,7 +452,7 @@ Useful for: monthly error rate reports, billing analytics keyed on business even
 
 ### Prerequisites
 
-- Node.js 22.18 or later on 22.x, 24.11 or later on 24.x, or 26 and later (the versions Vite+ supports)
+- Node.js 22.23 or later on 22.x, 24.22 or later on 24.x, or 26.12 or later on 26.x (the versions the `cf` CLI supports, inside those Vite+ supports)
 - pnpm >= 10
 
 ### Setup
