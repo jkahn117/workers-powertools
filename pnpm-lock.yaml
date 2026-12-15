@@ -86,6 +86,40 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@25.6.0)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@25.6.0)(esbuild@0.28.2)(tsx@4.21.0)(typescript@6.0.3))
 
+  examples/observability-skill:
+    dependencies:
+      '@workers-powertools/hono':
+        specifier: workspace:*
+        version: link:../../packages/hono
+      '@workers-powertools/logger':
+        specifier: workspace:*
+        version: link:../../packages/logger
+      '@workers-powertools/metrics':
+        specifier: workspace:*
+        version: link:../../packages/metrics
+      hono:
+        specifier: 'catalog:'
+        version: 5.0.3
+    devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 'catalog:'
+        version: 2.0.3(@types/node@25.6.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@25.6.0)(esbuild@0.28.2)(tsx@4.21.0)(typescript@6.0.3))(workerd@1.20261210.1)
+      '@cloudflare/vitest-plugin':
+        specifier: 'catalog:'
+        version: 1.11.3(@types/node@25.6.0)(vitest@5.1.2(@opentelemetry/api@1.9.0)(@types/node@25.6.0)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@25.6.0)(esbuild@0.28.2)(tsx@4.21.0)(typescript@6.0.3)))
+      cf:
+        specifier: 'catalog:'
+        version: 1.1.0(@types/node@25.6.0)
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@8.4.2000
+        version: '@voidzero-dev/vite-plus-core@8.4.2000(@types/node@25.6.0)(esbuild@0.28.2)(tsx@4.21.0)(typescript@6.0.3)'
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.10.0(@opentelemetry/api@1.9.0)(@types/node@25.6.0)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(tsx@4.21.0)(typescript@6.0.3)
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@25.6.0)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@25.6.0)(esbuild@0.28.2)(tsx@4.21.0)(typescript@6.0.3))
+
   examples/vanilla-worker:
     dependencies:
       '@workers-powertools/idempotency':
