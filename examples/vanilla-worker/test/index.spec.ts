@@ -1,20 +1,21 @@
 /**
  * Integration tests for the vanilla-worker Items API.
  *
- * These tests run inside the Workers runtime via @cloudflare/vitest-pool-workers.
- * SELF dispatches requests through the full Worker fetch handler, so bindings,
- * compatibility flags, and the Workers runtime environment are all active.
+ * These tests run inside the Workers runtime via @cloudflare/vitest-plugin, with the
+ * Worker and bindings from cloudflare.config.ts. exports.default.fetch dispatches
+ * requests through the full Worker fetch handler, so bindings, compatibility flags,
+ * and the Workers runtime environment are all active.
  *
  * Run: pnpm test (from this directory)
  */
 
-import { env, SELF } from "cloudflare:test";
-import { describe, it, expect, vi } from "vitest";
+import { env, exports } from "cloudflare:workers";
+import { describe, it, expect, vi } from "vite-plus/test";
 
 describe("Items API", () => {
   describe("GET /items", () => {
     it("returns an empty array initially", async () => {
-      const response = await SELF.fetch("http://example.com/items");
+      const response = await exports.default.fetch("http://example.com/items");
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual([]);
     });
@@ -24,19 +25,19 @@ describe("Items API", () => {
 
   describe("POST /items", () => {
     it("creates an item and returns 201", async () => {
-      const response = await SELF.fetch("http://example.com/items", {
+      const response = await exports.default.fetch("http://example.com/items", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Widget" }),
       });
       expect(response.status).toBe(201);
-      const item = (await response.json()) as { id: string; name: string };
+      const item = await response.json<{ id: string; name: string }>();
       expect(item.name).toBe("Widget");
       expect(item.id).toMatch(/^[0-9a-f-]{36}$/);
     });
 
     it("returns 400 when name is missing", async () => {
-      const response = await SELF.fetch("http://example.com/items", {
+      const response = await exports.default.fetch("http://example.com/items", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
@@ -64,7 +65,7 @@ describe("Items API", () => {
   describe("Metrics (after Step 3)", () => {
     it("writes itemCreated to Analytics Engine on POST /items", async () => {
       const writeDataPoint = vi.spyOn(env.METRICS, "writeDataPoint");
-      const response = await SELF.fetch("http://example.com/items", {
+      const response = await exports.default.fetch("http://example.com/items", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-request-id": "req-metrics" },
         body: JSON.stringify({ name: "Gadget" }),
@@ -90,7 +91,7 @@ describe("Items API", () => {
         JSON.stringify({ idempotencyKey: hash, status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 }),
       );
 
-      const response = await SELF.fetch("http://example.com/items", {
+      const response = await exports.default.fetch("http://example.com/items", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": "busy-1" },
         body: JSON.stringify({ name: "Widget" }),

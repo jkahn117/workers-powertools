@@ -16,14 +16,22 @@ pnpm add @workers-powertools/metrics
 
 ## Usage with Analytics Engine
 
-Add a dataset binding. Analytics Engine creates the dataset on the first write, so there is nothing to provision.
+Add a dataset binding to `cloudflare.config.ts`. Analytics Engine creates the dataset on the first write, so there is nothing to provision.
 
-```jsonc
-// wrangler.jsonc
-{
-  "analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "shop_metrics" }],
-  "vars": { "POWERTOOLS_SERVICE_NAME": "checkout", "POWERTOOLS_METRICS_NAMESPACE": "shop" },
-}
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+
+export default defineConfig({
+  worker: {
+    // name, compatibilityDate, entrypoint ...
+    env: {
+      METRICS: bindings.analyticsEngineDataset({ name: "shop_metrics" }),
+      POWERTOOLS_SERVICE_NAME: bindings.text("checkout"),
+      POWERTOOLS_METRICS_NAMESPACE: bindings.text("shop"),
+    },
+  },
+});
 ```
 
 Declare the metrics at module scope, then create a recorder in each request:
@@ -133,6 +141,8 @@ ORDER BY orders DESC
 FORMAT JSON"
 ```
 
+With the `cf` CLI signed in, `cf analytics-engine sql query --body "<SQL>"` sends the same query to the same endpoint.
+
 `SUM(_sample_interval)` counts data points. `SUM(_sample_interval * double1)` sums the values, which is the same thing for a count recorded as `add("orderPlaced", 1)` and the right figure when a call adds more than one. For an average or a percentile:
 
 ```sql
@@ -213,11 +223,9 @@ const metrics = createMetrics({
 });
 ```
 
-```jsonc
-// wrangler.jsonc: "stream" is the stream ID. Older configurations use "pipeline", which still works.
-{
-  "pipelines": [{ "binding": "METRICS_STREAM", "stream": "<STREAM_ID>" }],
-}
+```typescript
+// cloudflare.config.ts, in worker.env: streamId is the stream's ID, not the pipeline's name.
+METRICS_STREAM: bindings.pipeline({ streamId: "<STREAM_ID>" }),
 ```
 
 `PipelinesBackend` sends one record per data point and one `send()` per flush. It has no data point limit. The record matches [`schema.json`](./schema.json), which ships with the package:

@@ -221,7 +221,7 @@ export default app;
 
 ## Testing the API
 
-The examples expose a simple Items API. Once deployed, use these curl commands to exercise each endpoint and observe the log output in the Cloudflare Observability dashboard.
+The examples expose a simple Items API. Each is a Worker configured in `cloudflare.config.ts` and run with the [`cf` CLI](https://developers.cloudflare.com/cf/): `pnpm --filter hono-worker dev` starts it locally with `cf dev`, and `pnpm --filter hono-worker deploy` deploys it with `cf deploy` after you sign in with `cf auth login`. Once deployed, use these curl commands to exercise each endpoint and observe the log output in the Cloudflare Observability dashboard. Under `cf dev`, replace the URL with the local one it prints; the log lines appear in its terminal.
 
 ```bash
 # List all items (empty on first deploy)
@@ -275,7 +275,7 @@ curl https://YOUR_WORKER.workers.dev/boom
 
 ## Querying your data
 
-Workers Powertools writes one structured JSON line per request to Workers Logs. These lines come from the hono-worker example under `wrangler dev` (stack trimmed):
+Workers Powertools writes one structured JSON line per request to Workers Logs. These lines come from the hono-worker example under `cf dev` (stack trimmed):
 
 ```json
 {"level":"info","message":"GET /items","timestamp":"2026-12-15T15:50:54.729Z","service":"hono-worker","requestId":"demo-success","method":"GET","path":"/items","route":"/items","status":200,"durationMs":0,"items":{"count":0}}
@@ -293,19 +293,22 @@ There are three tiers of tooling to make use of this data, in increasing order o
 
 **Zero setup. Works today. 7-day retention.**
 
-Workers Logs (GA) automatically ingests, indexes, and stores every structured JSON field you emit. Since you already have `observability.enabled: true` in your `wrangler.jsonc`, your data is already there.
+Workers Logs (GA) automatically ingests, indexes, and stores every structured JSON field you emit. If your `cloudflare.config.ts` already sets `observability.enabled: true`, as the examples do, your data is already there.
 
 **Enable it** (one change if not already done):
 
-```jsonc
-// wrangler.jsonc
-{
-  "observability": {
-    "enabled": true,
-    "logs": { "head_sampling_rate": 1 },
-    "traces": { "enabled": true }, // also enables auto-tracing of fetch + bindings
+```typescript
+// cloudflare.config.ts
+export default defineConfig({
+  worker: {
+    // ...
+    observability: {
+      enabled: true,
+      logs: { headSamplingRate: 1 },
+      traces: { enabled: true }, // also enables auto-tracing of fetch + bindings
+    },
   },
-}
+});
 ```
 
 **Navigate to your data:**
@@ -386,25 +389,23 @@ Useful for building internal dashboards, alerting pipelines, or automated incide
 
 **~15 minutes setup. Better trace waterfall UI. Longer retention. Recommended for production.**
 
-Workers exports OpenTelemetry-compatible traces and logs to any OTLP/HTTP endpoint. Add to `wrangler.jsonc`:
+Workers exports OpenTelemetry-compatible traces and logs to any OTLP endpoint. First create a destination for your platform in the dashboard under **Observability > Destinations** ([OpenTelemetry export](https://developers.cloudflare.com/observability/export/opentelemetry/)), then name it in `cloudflare.config.ts` and redeploy:
 
-```jsonc
-{
-  "observability": {
-    "enabled": true,
-    "traces": {
-      "enabled": true,
-      "exporters": [
-        {
-          "type": "otlp/http",
-          "endpoint": "https://api.honeycomb.io", // or your platform
-          "headers": { "x-honeycomb-team": "YOUR_API_KEY" },
-        },
-      ],
+```typescript
+// cloudflare.config.ts
+export default defineConfig({
+  worker: {
+    // ...
+    observability: {
+      enabled: true,
+      traces: { enabled: true, destinations: ["honeycomb-traces"] }, // destination names from the dashboard
+      logs: { enabled: true, destinations: ["honeycomb-logs"] },
     },
   },
-}
+});
 ```
+
+Exported data is also stored in Cloudflare unless you set `persist: false` on `traces` or `logs` ([Workers OpenTelemetry export](https://developers.cloudflare.com/workers/observability/opentelemetry-export/)).
 
 **Platform recommendations:**
 
@@ -451,7 +452,7 @@ Useful for: monthly error rate reports, billing analytics keyed on business even
 
 ### Prerequisites
 
-- Node.js 22.18 or later on 22.x, 24.11 or later on 24.x, or 26 and later (the versions Vite+ supports)
+- Node.js 22.23 or later on 22.x, 24.22 or later on 24.x, or 26.12 or later on 26.x (the versions the `cf` CLI supports, inside those Vite+ supports)
 - pnpm >= 10
 
 ### Setup
@@ -463,9 +464,9 @@ pnpm install
 ### Commands
 
 ```bash
-pnpm check         # Build, then format check, lint, typecheck and tests
+pnpm check         # Build, generate the examples' types, then format check, lint, typecheck and tests
 pnpm build         # Build all packages with vp pack, in dependency order
-pnpm test          # Build, then run the package tests
+pnpm test          # Build, then run the package and example tests
 pnpm format        # Format the repository with vp fmt
 pnpm lint          # Lint with vp lint
 pnpm size          # Check each package against its gzipped size budget
@@ -483,8 +484,8 @@ workers-powertools/
 │   ├── idempotency/       # Duplicate-safe execution, one stored result per key
 │   └── hono/              # Hono middleware adapters (logger, metrics, idempotency)
 ├── examples/
-│   ├── vanilla-worker/    # Plain Workers example (no framework)
-│   └── hono-worker/       # Hono example with middleware adapters
+│   ├── vanilla-worker/    # Plain Workers example (no framework), built with cf
+│   └── hono-worker/       # Hono example with middleware adapters, built with cf
 ├── vite.config.ts         # Vite+ format and lint config (each package has its own for pack and test)
 ├── pnpm-workspace.yaml    # pnpm workspace definition
 └── tsconfig.base.json     # Shared TypeScript config

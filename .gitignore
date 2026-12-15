@@ -5,6 +5,5 @@ dist/
 .env
 .env.*
 .DS_Store
-worker-configuration.d.ts
-.wrangler
+.cloudflare/
 .scratch/

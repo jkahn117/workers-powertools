@@ -1,24 +1,17 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "bundler",
     "lib": ["ES2022"],
-
-    /* TC39 Stage 3 decorators — experimentalDecorators: false is required.
-       With target ES2022, esbuild/wrangler lowers decorator syntax rather
-       than passing it through to the runtime. */
-    "experimentalDecorators": false,
-    "emitDecoratorMetadata": false,
-
+    "module": "preserve",
+    "moduleResolution": "bundler",
     "strict": true,
-    "skipLibCheck": true,
-    "isolatedModules": true,
-    "esModuleInterop": true,
     "noEmit": true,
-    "resolveJsonModule": true,
-    "forceConsistentCasingInFileNames": true
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true
   },
-  "exclude": ["test"],
-  "include": ["worker-configuration.d.ts", "src/**/*.ts"]
+  // .cloudflare/types comes from `pnpm types` (`cf workers types`): the Worker's Env, inferred
+  // from cloudflare.config.ts, and the Workers runtime types.
+  "include": ["src", "test", "cloudflare.config.ts", ".cloudflare/types"]
 }

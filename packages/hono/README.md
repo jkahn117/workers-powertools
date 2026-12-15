@@ -71,14 +71,13 @@ app.post("/pay", async (c) => {
 
 Set the level floor with `POWERTOOLS_LOG_LEVEL`. With `"warn"`, only requests that recorded a warning or error produce a line:
 
-```jsonc
-// wrangler.jsonc
-{
-  "vars": { "POWERTOOLS_SERVICE_NAME": "items-api", "POWERTOOLS_LOG_LEVEL": "warn" },
-}
+```typescript
+// cloudflare.config.ts, in worker.env
+POWERTOOLS_SERVICE_NAME: bindings.text("items-api"),
+POWERTOOLS_LOG_LEVEL: bindings.text("warn"),
 ```
 
-These lines come from the [hono-worker example](../../examples/hono-worker) under `wrangler dev`, with the stack trimmed:
+These lines come from the [hono-worker example](../../examples/hono-worker) under `cf dev`, with the stack trimmed:
 
 ```json
 {"level":"info","message":"GET /items","timestamp":"2026-12-15T15:50:54.729Z","service":"hono-worker","requestId":"demo-success","method":"GET","path":"/items","route":"/items","status":200,"durationMs":0,"items":{"count":0}}
