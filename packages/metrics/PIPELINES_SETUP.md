@@ -1,207 +1,138 @@
-# Setting up Cloudflare Pipelines for @workers-powertools/metrics
+# Setting up Basin Pipelines for @workers-powertools/metrics
 
-This guide walks through creating the Pipelines infrastructure that `PipelinesBackend` writes to. It is intended for both developers and AI coding assistants setting up metrics in a Worker project.
+This guide creates the Basin Pipelines resources that `PipelinesBackend` writes to: an R2 bucket with Basin Catalog, a stream, a sink and a pipeline. Basin Pipelines was called Cloudflare Pipelines before Basin's general availability on 2026-10-01; resources created under the old name keep working.
+
+The commands are `wrangler basin ...`, which needs a recent Wrangler. Wrangler 4.173.1 has them; 4.87.0 does not, and names the same commands `wrangler pipelines ...` and `wrangler r2 bucket catalog ...`.
+
+Sources: [Basin Pipelines](https://developers.cloudflare.com/basin-pipelines/), [manage streams](https://developers.cloudflare.com/basin-pipelines/streams/manage-streams/), [writing to streams](https://developers.cloudflare.com/basin-pipelines/streams/writing-to-streams/), [Basin Catalog sink](https://developers.cloudflare.com/basin-pipelines/sinks/available-sinks/r2-data-catalog/), [manage pipelines](https://developers.cloudflare.com/basin-pipelines/pipelines/manage-pipelines/), [Basin SQL](https://developers.cloudflare.com/basin-sql/query-data/).
 
 ## Record shape
 
-`PipelinesBackend` writes JSON records with this shape:
+`PipelinesBackend` sends one record per data point:
 
 ```jsonc
 {
-  "namespace": "ecommerce", // from Metrics constructor
-  "service": "orders", // from Metrics constructor
-  "metric_name": "orderLatency", // from addMetric()
-  "metric_unit": "Milliseconds", // from addMetric()
-  "metric_value": 142, // from addMetric()
-  "timestamp": "2026-04-15T10:00:00.000Z",
-  "correlation_id": "req-abc123", // optional, from setCorrelationId()
-  "dimensions": {
-    // optional, from addMetric() dimensions
-    "route": "/orders",
-    "method": "POST",
-  },
+  "namespace": "shop", // namespace option or POWERTOOLS_METRICS_NAMESPACE
+  "service": "checkout", // service option or POWERTOOLS_SERVICE_NAME
+  "metric_name": "orderPlaced",
+  "metric_unit": "Count",
+  "metric_value": 1,
+  "timestamp": "2026-12-15T10:00:00.000Z", // when add() was called
+  "correlation_id": "8f2a1c3b9d4e5f60-ORD", // the requestId; left out when there is none
+  "dimensions": { "paymentMethod": "card", "region": "" }, // every declared dimension; left out when none are declared
 }
 ```
 
-Core fields are typed and validated by the stream schema. Dimensions are a JSON object — add any keys you need without schema changes.
+The package's `schema.json` describes this record. The core fields are typed. `dimensions` is a `json` field, so adding a dimension to a metric does not change the stream's schema.
 
-## Deployment sequence
+## 1. Create an API token
 
-Pipelines has three components that must be created in order:
+The sink writes to Basin Catalog with an R2 API token. In the dashboard, go to **R2 object storage**, select **Manage API tokens**, then **Create Account API token** with the **Admin Read & Write** permission. Note the token value. It also has Basin SQL read access, which step 7 uses.
 
-1. **R2 bucket** + Data Catalog
-2. **Stream** (with schema)
-3. **Sink** (writes to R2/Iceberg)
-4. **Pipeline** (SQL transform connecting stream → sink)
-5. **Worker binding** + deploy
-
-### Step 1: Create an R2 bucket and enable Data Catalog
+## 2. Create an R2 bucket and enable Basin Catalog
 
 ```bash
 npx wrangler r2 bucket create my-metrics
-npx wrangler r2 bucket catalog enable my-metrics
+npx wrangler basin catalog enable my-metrics
 ```
 
-Note the **Warehouse name** from the output — needed for queries later.
+`wrangler basin catalog get my-metrics` prints the warehouse name, which queries need.
 
-Create a Catalog API token with R2 Admin Read & Write permissions (dashboard → R2 → API tokens).
-
-### Step 2: Create the stream with the reference schema
-
-Copy the reference schema from the installed package:
+## 3. Create the stream
 
 ```bash
 cp node_modules/@workers-powertools/metrics/schema.json ./metrics-schema.json
-```
 
-Then create the stream:
-
-```bash
-npx wrangler pipelines streams create metrics-stream \
+npx wrangler basin pipelines streams create metrics_stream \
   --schema-file metrics-schema.json \
-  --http-enabled true \
-  --http-auth false
+  --http-enabled false
 ```
 
-Note the **stream ID** from the output — needed for the Worker binding.
+Note the stream ID in the output. A stream's schema cannot be changed after creation. A record that does not match the schema is accepted and then dropped during processing; the stream's user error metrics show why.
 
-### Step 3: Create the sink
+## 4. Create the sink
 
 ```bash
-npx wrangler pipelines sinks create metrics-sink \
+npx wrangler basin pipelines sinks create metrics_sink \
   --type r2-data-catalog \
   --bucket my-metrics \
   --namespace default \
   --table metrics \
-  --catalog-token $CATALOG_TOKEN \
-  --compression zstd \
+  --catalog-token "$CATALOG_TOKEN" \
   --roll-interval 60
 ```
 
-| Option            | Values                   | Guidance                            |
-| ----------------- | ------------------------ | ----------------------------------- |
-| `--compression`   | `zstd`, `snappy`, `gzip` | `zstd` best ratio, `snappy` fastest |
-| `--roll-interval` | Seconds                  | Low latency: 10–60, Query perf: 300 |
+The documentation names the type `basin-catalog` and keeps `r2-data-catalog` valid; Wrangler 4.173.1 accepts only `r2-data-catalog`. Parquet with `zstd` compression is the default. A Basin Catalog sink rolls files every 300 seconds by default, and no more often than every 60. After creation, only a sink's credentials and, through the API, its rolling policy can change.
 
-### Step 4: Create the pipeline
+## 5. Create the pipeline
+
+Pass every record through unchanged:
 
 ```bash
-npx wrangler pipelines create metrics-pipeline \
+npx wrangler basin pipelines create metrics_pipeline \
   --sql "INSERT INTO metrics_sink SELECT * FROM metrics_stream"
 ```
 
-Pipelines are immutable — to change the SQL, delete and recreate:
+Or turn the declared dimensions into columns with the pipeline SQL function `json_get_str`, which returns an empty string for a missing key. List the dimensions your definitions declare:
 
 ```bash
-npx wrangler pipelines delete metrics-pipeline
-npx wrangler pipelines create metrics-pipeline --sql "..."
+npx wrangler basin pipelines create metrics_pipeline --sql "
+INSERT INTO metrics_sink
+SELECT
+  namespace, service, metric_name, metric_unit, metric_value, timestamp, correlation_id,
+  json_get_str(dimensions, 'paymentMethod') AS payment_method,
+  json_get_str(dimensions, 'region') AS region
+FROM metrics_stream"
 ```
 
-### Step 5: Add the binding and deploy
+A pipeline's SQL cannot be changed after creation. To change it, delete the pipeline with `wrangler basin pipelines delete <PIPELINE_ID>` and create it again. See the [JSON functions](https://developers.cloudflare.com/basin-pipelines/sql-reference/scalar-functions/json/).
 
-In `wrangler.jsonc`:
+`wrangler basin pipelines setup` runs steps 2 to 5 as an interactive wizard. It creates the bucket and enables Basin Catalog if needed.
+
+## 6. Bind the stream to your Worker
 
 ```jsonc
+// wrangler.jsonc
 {
-  "pipelines": [
-    {
-      "pipeline": "metrics-stream",
-      "binding": "METRICS_PIPELINE",
-    },
-  ],
+  "pipelines": [{ "binding": "METRICS_STREAM", "stream": "<STREAM_ID>" }],
 }
 ```
 
-**Important:** Use the **stream name** (or stream ID) in the binding, not the pipeline name. Find it with:
+`stream` replaced the older `pipeline` key, which still works with a deprecation warning. The value is the stream ID, not the pipeline name.
+
+```typescript
+const metrics = createMetrics({
+  definitions,
+  backend: new PipelinesBackend({ binding: env.METRICS_STREAM }),
+  request,
+  env,
+});
+// ...
+ctx.waitUntil(metrics.flush());
+```
+
+`wrangler types` generates a typed `Pipeline<...>` binding from the stream's schema; it works with `PipelinesBackend`.
+
+## 7. Query with Basin SQL
 
 ```bash
-npx wrangler pipelines streams list
-```
+export WRANGLER_BASIN_SQL_AUTH_TOKEN=your-api-token
 
-Then redeploy:
-
-```bash
-npx wrangler deploy
-```
-
-## Quick setup (interactive)
-
-```bash
-npx wrangler pipelines setup
-```
-
-Follow the prompts — enable HTTP endpoint, no auth, load schema from `metrics-schema.json`, choose Data Catalog (Iceberg) sink.
-
-## Schema design
-
-The reference schema uses a `dimensions` JSON field:
-
-```json
-{
-  "fields": [
-    { "name": "namespace", "type": "string", "required": true },
-    { "name": "service", "type": "string", "required": true },
-    { "name": "metric_name", "type": "string", "required": true },
-    { "name": "metric_unit", "type": "string", "required": true },
-    { "name": "metric_value", "type": "float64", "required": true },
-    { "name": "timestamp", "type": "timestamp", "required": true },
-    { "name": "correlation_id", "type": "string", "required": false },
-    { "name": "dimensions", "type": "json", "required": false }
-  ]
-}
-```
-
-**Why `dimensions` as JSON?** The stream schema stays stable — adding new dimensions does not require recreating the stream. Query dimensions with R2 SQL map functions:
-
-```sql
-SELECT map_extract(dimensions, 'route') AS route FROM default.metrics
-SELECT * FROM default.metrics WHERE map_extract(dimensions, 'environment') = 'production'
-```
-
-**Alternative: typed dimension columns.** If you know all dimensions upfront and want direct SQL access without map functions, replace the `dimensions` field with typed columns:
-
-```json
-{ "name": "route", "type": "string", "required": false },
-{ "name": "method", "type": "string", "required": false }
-```
-
-If you do this, you must also subclass `PipelinesBackend` to spread dimensions as top-level fields instead of nesting them. See the README's "Custom dimension mapping" section.
-
-## Querying metrics with R2 SQL
-
-```bash
-export WRANGLER_R2_SQL_AUTH_TOKEN=your-catalog-token
-
-npx wrangler r2 sql query YOUR_WAREHOUSE "
-  SELECT metric_name, metric_value,
-         map_extract(dimensions, 'route') AS route,
-         timestamp
+npx wrangler basin sql query YOUR_WAREHOUSE "
+  SELECT payment_method, region, COUNT(*) AS data_points, SUM(metric_value) AS orders
   FROM default.metrics
-  WHERE metric_name = 'orderLatency'
-    AND __ingest_ts > NOW() - INTERVAL '1' DAY
-  ORDER BY __ingest_ts DESC
-  LIMIT 100
-"
+  WHERE metric_name = 'orderPlaced'
+  GROUP BY payment_method, region
+  ORDER BY orders DESC"
 ```
 
-## Common pitfalls
+This query reads the columns that the second pipeline in step 5 creates. Rows appear after the sink's roll interval. Basin Pipelines does not sample, so `COUNT(*)` and `SUM` are exact.
 
-| Pitfall | What happens | Fix |
+## Common problems
+
+| Problem | Cause | Fix |
 | --- | --- | --- |
-| Using pipeline name instead of stream name in binding | `env.METRICS_PIPELINE is undefined` | Use stream name/ID from `wrangler pipelines streams list` |
-| Missing schema on stream | Unstructured stream, all data in `value` column | Create stream with `--schema-file schema.json` |
-| Schema doesn't match record shape | Events silently dropped (HTTP 200, no data in R2) | Schema fields must match exactly what `PipelinesBackend` writes |
-| Not waiting for roll interval | "No data in R2" immediately after sending | Wait 10–300 seconds depending on `--roll-interval` |
-| Modifying pipeline SQL | Error: pipelines are immutable | Delete and recreate the pipeline |
-| Adding new top-level dimension column | Requires schema change → stream recreation → pipeline recreation | Use the `dimensions` JSON field instead |
-
-## Checklist
-
-- [ ] R2 bucket exists and Data Catalog is enabled
-- [ ] Stream created with `--schema-file` pointing to the metrics schema
-- [ ] Sink created pointing to the R2 bucket with Iceberg format
-- [ ] Pipeline created with SQL connecting stream → sink
-- [ ] Worker binding uses the **stream name** (not pipeline name)
-- [ ] `PipelinesBackend` is constructed with `env.METRICS_PIPELINE`
-- [ ] `ctx.waitUntil(metrics.flush())` is called in fetch handlers
-- [ ] `autoFlush: true` is used in alarm/queue handlers
+| `Pipelines binding is undefined` warning | No `pipelines` binding, or the Worker was not redeployed | Add the binding with the stream ID and deploy |
+| Records sent, nothing in the table | Records do not match the stream schema, or the roll interval has not passed | Check the stream's user error metrics; wait for the roll interval |
+| Need a new top-level column | A stream's schema cannot change | Keep dimensions in the `dimensions` JSON field, or create a new stream |
+| Need different pipeline SQL | A pipeline's SQL cannot change | Delete and recreate the pipeline |
