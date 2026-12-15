@@ -1,505 +1,356 @@
-import { describe, it, expect, vi, beforeEach } from "vite-plus/test";
-import { Metrics } from "../../src/metrics";
+import { describe, it, expect, vi, afterEach } from "vite-plus/test";
+import { createMetrics, defineMetrics } from "../../src/metrics";
 import { MetricUnit } from "../../src/units";
-import type { MetricsBackend, MetricEntry, MetricContext } from "../../src/types";
-import type { PipelineBinding } from "../../src/pipelinesBackend";
+import type { MetricContext, MetricEntry, MetricsBackend } from "../../src/types";
 
-function makeMockBackend(): MetricsBackend & {
-  writtenEntries: Array<{ entries: Array<MetricEntry>; context: MetricContext }>;
-} {
-  const writtenEntries: Array<{ entries: Array<MetricEntry>; context: MetricContext }> = [];
-  return {
-    writtenEntries,
-    async write(entries, context) {
-      writtenEntries.push({ entries, context });
-    },
-    writeSync(entries, context) {
-      writtenEntries.push({ entries, context });
+const definitions = defineMetrics({
+  orderPlaced: { unit: MetricUnit.Count, dimensions: ["paymentMethod", "region"] },
+  orderLatency: { unit: MetricUnit.Milliseconds, dimensions: ["route"] },
+  heartbeat: { unit: MetricUnit.Count },
+});
+
+function recordingBackend(maxDataPoints?: number) {
+  const batches: Array<{ entries: ReadonlyArray<MetricEntry>; context: MetricContext }> = [];
+  const backend: MetricsBackend & { batches: typeof batches } = {
+    batches,
+    maxDataPoints,
+    write(entries, context) {
+      batches.push({ entries, context });
     },
   };
+  return backend;
 }
 
-describe("Metrics / initialization", () => {
-  it("accepts optional namespace in constructor", () => {
-    const metrics = new Metrics({ namespace: "ecommerce", serviceName: "api" });
-    expect(metrics).toBeDefined();
-  });
+function request(headers: Record<string, string>) {
+  return new Request("https://example.com", { headers });
+}
 
-  it("defaults namespace to 'default_namespace' when not provided", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ serviceName: "api" });
-    metrics.setBackend(backend);
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    expect(backend.writtenEntries[0]?.context.namespace).toBe("default_namespace");
-  });
-
-  it("uses provided namespace", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ecommerce", serviceName: "api" });
-    metrics.setBackend(backend);
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    expect(backend.writtenEntries[0]?.context.namespace).toBe("ecommerce");
-  });
-
-  it.todo("reads namespace from POWERTOOLS_METRICS_NAMESPACE env var");
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
-describe("Metrics / setBackend", () => {
-  it("accepts a backend via constructor config", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns", backend });
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    expect(backend.writtenEntries).toHaveLength(1);
+describe("defineMetrics", () => {
+  it("returns the definitions it was given", () => {
+    expect(definitions.orderPlaced.dimensions).toEqual(["paymentMethod", "region"]);
   });
 
-  it("accepts a backend via setBackend()", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns" });
-    metrics.setBackend(backend);
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    expect(backend.writtenEntries).toHaveLength(1);
+  it("rejects more than 15 dimensions", () => {
+    const dimensions = Array.from({ length: 16 }, (_, index) => `d${index}`);
+    expect(() => defineMetrics({ wide: { unit: MetricUnit.Count, dimensions } })).toThrow(/15 dimensions/);
   });
 
-  it("skips setBackend when the binding reference is the same", async () => {
-    const { PipelinesBackend } = await import("../../src/pipelinesBackend");
-    const fakeBinding = { send: vi.fn() };
-    const backend1 = new PipelinesBackend({
-      binding: fakeBinding,
-    });
-    const backend2 = new PipelinesBackend({
-      binding: fakeBinding,
-    });
-
-    const metrics = new Metrics({ namespace: "ns" });
-    metrics.setBackend(backend1);
-    metrics.setBackend(backend2);
-
-    const internalBackend = (metrics as unknown as { backend: MetricsBackend }).backend;
-    expect(internalBackend).toBe(backend1);
+  it("rejects a dimension declared twice", () => {
+    expect(() => defineMetrics({ twice: { unit: MetricUnit.Count, dimensions: ["route", "route"] } })).toThrow(
+      /declares "route" twice/,
+    );
   });
 
-  it("replaces backend when the binding reference differs", async () => {
-    const { PipelinesBackend } = await import("../../src/pipelinesBackend");
-    const binding1 = { send: vi.fn() };
-    const binding2 = { send: vi.fn() };
-    const backend1 = new PipelinesBackend({
-      binding: binding1,
-    });
-    const backend2 = new PipelinesBackend({
-      binding: binding2,
-    });
-
-    const metrics = new Metrics({ namespace: "ns" });
-    metrics.setBackend(backend1);
-    metrics.setBackend(backend2);
-
-    const internalBackend = (metrics as unknown as { backend: MetricsBackend }).backend;
-    expect(internalBackend).toBe(backend2);
+  it("rejects an empty metric name and one longer than 96 bytes", () => {
+    expect(() => defineMetrics({ "": { unit: MetricUnit.Count } })).toThrow(/1 to 96 bytes/);
+    expect(() => defineMetrics({ ["é".repeat(49)]: { unit: MetricUnit.Count } })).toThrow(/1 to 96 bytes/);
   });
 });
 
-describe("Metrics / addMetric", () => {
-  let metrics: Metrics;
-  let backend: ReturnType<typeof makeMockBackend>;
-
-  beforeEach(() => {
-    backend = makeMockBackend();
-    metrics = new Metrics({ namespace: "ecommerce", serviceName: "api" });
-    metrics.setBackend(backend);
-  });
-
-  it("passes metric name, unit, and value to the backend", async () => {
-    metrics.addMetric("successfulBooking", MetricUnit.Count, 1);
+describe("createMetrics / context", () => {
+  it("defaults namespace and service", async () => {
+    const backend = recordingBackend();
+    const metrics = createMetrics({ definitions, backend });
+    metrics.add("heartbeat", 1);
     await metrics.flush();
-
-    const entry = backend.writtenEntries[0]?.entries[0];
-    expect(entry?.name).toBe("successfulBooking");
-    expect(entry?.unit).toBe("Count");
-    expect(entry?.value).toBe(1);
-  });
-
-  it("batches multiple metrics into a single write call", async () => {
-    metrics.addMetric("a", MetricUnit.Count, 1);
-    metrics.addMetric("b", MetricUnit.Milliseconds, 42);
-    await metrics.flush();
-
-    expect(backend.writtenEntries).toHaveLength(1);
-    expect(backend.writtenEntries[0]?.entries).toHaveLength(2);
-  });
-
-  it("clears entries after flush", async () => {
-    metrics.addMetric("a", MetricUnit.Count, 1);
-    await metrics.flush();
-    await metrics.flush();
-
-    expect(backend.writtenEntries).toHaveLength(1);
-  });
-
-  it("includes serviceName in context", async () => {
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    expect(backend.writtenEntries[0]?.context.serviceName).toBe("api");
-  });
-});
-
-describe("Metrics / dimensions", () => {
-  it("per-metric dimensions are included in entry dimensions", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns", serviceName: "svc" });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("successfulBooking", MetricUnit.Count, 1, {
-      paymentMethod: "card",
+    expect(backend.batches[0]?.context).toEqual({
+      namespace: "default_namespace",
+      service: "service_undefined",
+      requestId: "",
     });
-    await metrics.flush();
-
-    const entry = backend.writtenEntries[0]?.entries[0];
-    expect(entry?.dimensions["paymentMethod"]).toBe("card");
   });
 
-  it("defaultDimensions are merged into every metric", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({
-      namespace: "ns",
-      serviceName: "svc",
-      defaultDimensions: { environment: "prod" },
+  it("reads namespace and service from env when not passed", async () => {
+    const backend = recordingBackend();
+    const env = { POWERTOOLS_METRICS_NAMESPACE: "shop", POWERTOOLS_SERVICE_NAME: "checkout" };
+    const metrics = createMetrics({ definitions, backend, env });
+    metrics.add("heartbeat", 1);
+    await metrics.flush();
+    expect(backend.batches[0]?.context).toMatchObject({ namespace: "shop", service: "checkout" });
+  });
+
+  it("prefers options over env", async () => {
+    const backend = recordingBackend();
+    const env = { POWERTOOLS_METRICS_NAMESPACE: "shop", POWERTOOLS_SERVICE_NAME: "checkout" };
+    const metrics = createMetrics({ definitions, backend, env, namespace: "ns", service: "svc" });
+    metrics.add("heartbeat", 1);
+    await metrics.flush();
+    expect(backend.batches[0]?.context).toMatchObject({ namespace: "ns", service: "svc" });
+  });
+
+  it("takes requestId from the option, then x-request-id, then cf-ray", async () => {
+    const backend = recordingBackend();
+    const ids = [
+      createMetrics({ definitions, backend, requestId: "explicit", request: request({ "x-request-id": "header" }) }),
+      createMetrics({ definitions, backend, request: request({ "x-request-id": "header", "cf-ray": "ray" }) }),
+      createMetrics({ definitions, backend, request: request({ "cf-ray": "ray" }) }),
+    ];
+    for (const metrics of ids) {
+      metrics.add("heartbeat", 1);
+      await metrics.flush();
+    }
+    expect(backend.batches.map((batch) => batch.context.requestId)).toEqual(["explicit", "header", "ray"]);
+  });
+});
+
+describe("createMetrics / declared dimensions", () => {
+  it("writes every declared dimension in declared order, whatever order the call used", async () => {
+    const backend = recordingBackend();
+    const metrics = createMetrics({ definitions, backend });
+    metrics.add("orderPlaced", 1, { paymentMethod: "card", region: "eu" });
+    metrics.add("orderPlaced", 1, { region: "us", paymentMethod: "paypal" });
+    await metrics.flush();
+    expect(backend.batches[0]?.entries.map((entry) => entry.dimensions)).toEqual([
+      [
+        ["paymentMethod", "card"],
+        ["region", "eu"],
+      ],
+      [
+        ["paymentMethod", "paypal"],
+        ["region", "us"],
+      ],
+    ]);
+  });
+
+  it("writes an empty string for a dimension the call left out", async () => {
+    const backend = recordingBackend();
+    const metrics = createMetrics({ definitions, backend });
+    metrics.add("orderPlaced", 1, { region: "ap" });
+    metrics.add("orderPlaced", 1);
+    await metrics.flush();
+    expect(backend.batches[0]?.entries.map((entry) => entry.dimensions)).toEqual([
+      [
+        ["paymentMethod", ""],
+        ["region", "ap"],
+      ],
+      [
+        ["paymentMethod", ""],
+        ["region", ""],
+      ],
+    ]);
+  });
+
+  it("ignores an undeclared dimension and warns once per metric and key", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const backend = recordingBackend();
+    const metrics = createMetrics({ definitions, backend });
+    const undeclared = { region: "eu", coupon: "SAVE10" } as unknown as { region: string };
+    metrics.add("orderPlaced", 1, undeclared);
+    metrics.add("orderPlaced", 1, undeclared);
+    await metrics.flush();
+    expect(backend.batches[0]?.entries.map((entry) => entry.dimensions)).toEqual([
+      [
+        ["paymentMethod", ""],
+        ["region", "eu"],
+      ],
+      [
+        ["paymentMethod", ""],
+        ["region", "eu"],
+      ],
+    ]);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0]?.[0]).toContain('"coupon" is not declared for metric "orderPlaced"');
+  });
+
+  it("drops an undeclared metric and warns once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const backend = recordingBackend();
+    const metrics = createMetrics({ definitions, backend });
+    const add = metrics.add as (name: string, value: number) => void;
+    add("orderShipped", 1);
+    add("orderShipped", 1);
+    add("toString", 1);
+    await metrics.flush();
+    expect(backend.batches).toHaveLength(0);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[0]?.[0]).toContain('Metric "orderShipped" is not declared');
+  });
+
+  it("fills declared dimensions from defaultDimensions, with call values winning", async () => {
+    const backend = recordingBackend();
+    const metrics = createMetrics({
+      definitions,
+      backend,
+      defaultDimensions: { region: "eu", environment: "production" },
     });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("hits", MetricUnit.Count, 1);
+    metrics.add("orderPlaced", 1, { paymentMethod: "card" });
+    metrics.add("orderPlaced", 1, { region: "us" });
+    metrics.add("orderLatency", 12);
     await metrics.flush();
-
-    expect(backend.writtenEntries[0]?.entries[0]?.dimensions["environment"]).toBe("prod");
+    expect(backend.batches[0]?.entries.map((entry) => entry.dimensions)).toEqual([
+      [
+        ["paymentMethod", "card"],
+        ["region", "eu"],
+      ],
+      [
+        ["paymentMethod", ""],
+        ["region", "us"],
+      ],
+      [["route", ""]],
+    ]);
   });
 
-  it("per-metric dimensions override defaultDimensions", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({
-      namespace: "ns",
-      serviceName: "svc",
-      defaultDimensions: { environment: "prod" },
+  it("rejects undeclared metrics and dimensions at compile time", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const metrics = createMetrics({ definitions, backend: recordingBackend() });
+    // @ts-expect-error -- orderShipped is not declared
+    metrics.add("orderShipped", 1);
+    // @ts-expect-error -- coupon is not declared for orderPlaced
+    metrics.add("orderPlaced", 1, { coupon: "SAVE10" });
+    // @ts-expect-error -- heartbeat declares no dimensions
+    metrics.add("heartbeat", 1, { route: "/" });
+    metrics.add("orderPlaced", 1, { region: "eu" });
+  });
+
+  it("passes the declared unit, the value and a timestamp", async () => {
+    const backend = recordingBackend();
+    const metrics = createMetrics({ definitions, backend });
+    metrics.add("orderLatency", 142, { route: "/orders" });
+    await metrics.flush();
+    expect(backend.batches[0]?.entries[0]).toMatchObject({
+      name: "orderLatency",
+      unit: "Milliseconds",
+      value: 142,
+      timestamp: expect.any(Number),
     });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("hits", MetricUnit.Count, 1, { environment: "staging" });
-    await metrics.flush();
-
-    expect(backend.writtenEntries[0]?.entries[0]?.dimensions["environment"]).toBe("staging");
   });
+});
 
-  it("different metrics can have different dimensions", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns", serviceName: "svc" });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("request_duration", MetricUnit.Milliseconds, 42, {
-      route: "/orders",
-      method: "GET",
-      status: "200",
+describe("createMetrics / request scope", () => {
+  it("keeps overlapping requests apart: entries, requestId and flush", async () => {
+    const backend = recordingBackend();
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
     });
-    metrics.addMetric("itemCreated", MetricUnit.Count, 1, { paymentMethod: "card" });
-    await metrics.flush();
 
-    const entries = backend.writtenEntries[0]?.entries ?? [];
-    expect(entries[0]?.dimensions).toEqual({
-      route: "/orders",
-      method: "GET",
-      status: "200",
+    async function handle(requestId: string, paymentMethod: string, gate?: Promise<void>) {
+      const metrics = createMetrics({ definitions, backend, requestId });
+      metrics.add("orderPlaced", 1, { paymentMethod });
+      // Request B runs while request A awaits I/O.
+      await gate;
+      await metrics.flush();
+    }
+
+    const a = handle("req-A", "card", gateA);
+    await handle("req-B", "paypal");
+    releaseA();
+    await a;
+
+    const seen = backend.batches.flatMap(({ entries, context }) =>
+      entries.map((entry) => `${entry.dimensions[0]?.[1]}:${context.requestId}`),
+    );
+    expect(seen).toEqual(["paypal:req-B", "card:req-A"]);
+  });
+
+  it("writes nothing when nothing was added", async () => {
+    const backend = recordingBackend();
+    await createMetrics({ definitions, backend }).flush();
+    expect(backend.batches).toHaveLength(0);
+  });
+
+  it("does not write an entry twice when flush is called twice", async () => {
+    const backend = recordingBackend();
+    const metrics = createMetrics({ definitions, backend });
+    metrics.add("heartbeat", 1);
+    await metrics.flush();
+    await metrics.flush();
+    expect(backend.batches).toHaveLength(1);
+  });
+});
+
+describe("createMetrics / data point limit", () => {
+  it("drops data points past the backend's limit and warns once with the count", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const backend = recordingBackend(250);
+    const metrics = createMetrics({ definitions, backend });
+    for (let index = 0; index < 300; index++) {
+      metrics.add("heartbeat", 1);
+    }
+    await metrics.flush();
+    expect(backend.batches[0]?.entries).toHaveLength(250);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0]?.[0]).toContain("Dropped 50 data points");
+    expect(warn.mock.calls[0]?.[0]).toContain("250");
+  });
+
+  it("counts the limit across flushes and reports only new drops", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const backend = recordingBackend(2);
+    const metrics = createMetrics({ definitions, backend });
+    metrics.add("heartbeat", 1);
+    await metrics.flush();
+    metrics.add("heartbeat", 1);
+    metrics.add("heartbeat", 1);
+    await metrics.flush();
+    await metrics.flush();
+    expect(backend.batches.map((batch) => batch.entries.length)).toEqual([1, 1]);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0]?.[0]).toContain("Dropped 1 data points");
+  });
+
+  it("has no limit when the backend sets none", async () => {
+    const backend = recordingBackend();
+    const metrics = createMetrics({ definitions, backend });
+    for (let index = 0; index < 300; index++) {
+      metrics.add("heartbeat", 1);
+    }
+    await metrics.flush();
+    expect(backend.batches[0]?.entries).toHaveLength(300);
+  });
+});
+
+describe("createMetrics / never throws", () => {
+  it("resolves flush and warns when the backend throws", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const metrics = createMetrics({
+      definitions,
+      backend: {
+        write() {
+          throw new Error("boom");
+        },
+      },
     });
-    expect(entries[1]?.dimensions).toEqual({ paymentMethod: "card" });
+    metrics.add("heartbeat", 1);
+    await expect(metrics.flush()).resolves.toBeUndefined();
+    expect(warn.mock.calls[0]?.[0]).toContain("boom");
   });
 
-  it("no dimensions bleed between flushes", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns" });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("hits", MetricUnit.Count, 1, { route: "/orders" });
-    await metrics.flush();
-
-    metrics.addMetric("hits2", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    expect(backend.writtenEntries[1]?.entries[0]?.dimensions["route"]).toBeUndefined();
-  });
-});
-
-describe("Metrics / correlationId", () => {
-  it("setCorrelationId includes correlation_id in context", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns", serviceName: "svc" });
-    metrics.setBackend(backend);
-
-    metrics.setCorrelationId("req-123");
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    expect(backend.writtenEntries[0]?.context.correlationId).toBe("req-123");
+  it("resolves flush and warns when the backend rejects", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const metrics = createMetrics({
+      definitions,
+      backend: { write: () => Promise.reject(new Error("down")) },
+    });
+    metrics.add("heartbeat", 1);
+    await expect(metrics.flush()).resolves.toBeUndefined();
+    expect(warn.mock.calls[0]?.[0]).toContain("down");
   });
 
-  it("correlationId is cleared after flush", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns", serviceName: "svc" });
-    metrics.setBackend(backend);
-
-    metrics.setCorrelationId("req-123");
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    metrics.addMetric("hits2", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    expect(backend.writtenEntries[1]?.context.correlationId).toBeUndefined();
+  it("warns and drops when there is no backend", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const metrics = createMetrics({ definitions, backend: undefined });
+    metrics.add("heartbeat", 1);
+    await expect(metrics.flush()).resolves.toBeUndefined();
+    expect(warn.mock.calls[0]?.[0]).toContain("No backend");
   });
 
-  it("context omits correlationId when not set", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns", serviceName: "svc" });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    expect(backend.writtenEntries[0]?.context.correlationId).toBeUndefined();
-  });
-});
-
-describe("Metrics / flush", () => {
-  it("warns when no backend is set", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const metrics = new Metrics({ namespace: "ns" });
-    metrics.addMetric("x", MetricUnit.None, 1);
-
-    await metrics.flush();
-
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("No backend configured"));
-    vi.restoreAllMocks();
-  });
-
-  it("is a no-op when no entries are buffered", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns" });
-    metrics.setBackend(backend);
-
-    await metrics.flush();
-
-    expect(backend.writtenEntries).toHaveLength(0);
-  });
-});
-
-describe("Metrics / flushSync", () => {
-  it("calls backend.writeSync() synchronously", () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns" });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    metrics.addMetric("latency", MetricUnit.Milliseconds, 42);
-    metrics.flushSync();
-
-    expect(backend.writtenEntries).toHaveLength(1);
-    expect(backend.writtenEntries[0]?.entries).toHaveLength(2);
-  });
-
-  it("clears entries after flushSync", () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns" });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    metrics.flushSync();
-    metrics.flushSync();
-
-    expect(backend.writtenEntries).toHaveLength(1);
-  });
-
-  it("warns when no backend is set", () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const metrics = new Metrics({ namespace: "ns" });
-    metrics.addMetric("x", MetricUnit.None, 1);
-
-    metrics.flushSync();
-
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("No backend configured"));
-    vi.restoreAllMocks();
-  });
-});
-
-describe("Metrics / autoFlush", () => {
-  it("writes each metric immediately via backend.writeSync()", () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns", autoFlush: true });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    expect(backend.writtenEntries).toHaveLength(1);
-
-    metrics.addMetric("latency", MetricUnit.Milliseconds, 42);
-    expect(backend.writtenEntries).toHaveLength(2);
-  });
-
-  it("flush() is a no-op in autoFlush mode", async () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns", autoFlush: true });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("hits", MetricUnit.Count, 1);
-    await metrics.flush();
-
-    expect(backend.writtenEntries).toHaveLength(1);
-  });
-
-  it("per-metric dimensions work with autoFlush", () => {
-    const backend = makeMockBackend();
-    const metrics = new Metrics({ namespace: "ns", autoFlush: true });
-    metrics.setBackend(backend);
-
-    metrics.addMetric("hits", MetricUnit.Count, 1, { route: "/orders" });
-    metrics.addMetric("latency", MetricUnit.Milliseconds, 42, { route: "/payments" });
-
-    expect(backend.writtenEntries[0]?.entries[0]?.dimensions["route"]).toBe("/orders");
-    expect(backend.writtenEntries[1]?.entries[0]?.dimensions["route"]).toBe("/payments");
-  });
-});
-
-describe("Metrics / PipelinesBackend (integration)", () => {
-  it("sends named-field JSON records with metric value as metric_value", async () => {
-    const { PipelinesBackend } = await import("../../src/pipelinesBackend");
-
-    const sent: Array<unknown> = [];
-    const fakePipeline = {
-      send: vi.fn(async (records: Array<unknown>) => sent.push(...records)),
+  it("does not throw from add when a dimension value cannot be converted", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const backend = recordingBackend();
+    const metrics = createMetrics({ definitions, backend });
+    const hostile = {
+      toString() {
+        throw new Error("no string");
+      },
     };
-
-    const backend = new PipelinesBackend({
-      binding: fakePipeline as unknown as PipelineBinding,
-    });
-
-    const metrics = new Metrics({ namespace: "ecommerce", serviceName: "orders" });
-    metrics.setBackend(backend);
-    metrics.addMetric("successfulBooking", MetricUnit.Count, 1, { environment: "prod" });
+    expect(() => metrics.add("orderLatency", 1, { route: hostile as unknown as string })).not.toThrow();
     await metrics.flush();
-
-    expect(fakePipeline.send).toHaveBeenCalledOnce();
-    const record = sent[0] as Record<string, unknown>;
-    expect(record["namespace"]).toBe("ecommerce");
-    expect(record["service"]).toBe("orders");
-    expect(record["metric_name"]).toBe("successfulBooking");
-    expect(record["metric_unit"]).toBe("Count");
-    expect(record["metric_value"]).toBe(1);
-    expect(record["dimensions"]).toEqual({ environment: "prod" });
-    expect(typeof record["timestamp"]).toBe("string");
-  });
-
-  it("does not include correlation_id when undefined", async () => {
-    const { PipelinesBackend } = await import("../../src/pipelinesBackend");
-    const sent: Array<unknown> = [];
-    const fakePipeline = {
-      send: vi.fn(async (records: Array<unknown>) => sent.push(...records)),
-    };
-    const backend = new PipelinesBackend({
-      binding: fakePipeline as unknown as PipelineBinding,
-    });
-
-    await backend.write(
-      [
-        {
-          name: "hits",
-          unit: MetricUnit.Count,
-          value: 1,
-          dimensions: {},
-          timestamp: Date.now(),
-        },
-      ],
-      { namespace: "ns", serviceName: "svc" },
-    );
-
-    expect((sent[0] as Record<string, unknown>)["correlation_id"]).toBeUndefined();
-  });
-
-  it("includes correlation_id when provided in context", async () => {
-    const { PipelinesBackend } = await import("../../src/pipelinesBackend");
-    const sent: Array<unknown> = [];
-    const fakePipeline = {
-      send: vi.fn(async (records: Array<unknown>) => sent.push(...records)),
-    };
-    const backend = new PipelinesBackend({
-      binding: fakePipeline as unknown as PipelineBinding,
-    });
-
-    await backend.write(
-      [
-        {
-          name: "hits",
-          unit: MetricUnit.Count,
-          value: 1,
-          dimensions: {},
-          timestamp: Date.now(),
-        },
-      ],
-      { namespace: "ns", serviceName: "svc", correlationId: "req-123" },
-    );
-
-    expect((sent[0] as Record<string, unknown>)["correlation_id"]).toBe("req-123");
-  });
-});
-
-describe("Metrics / AnalyticsEngineBackend (integration)", () => {
-  it("calls writeDataPoint with metric value in doubles[0]", async () => {
-    const { AnalyticsEngineBackend } = await import("../../src/analyticsEngineBackend");
-    const writeDataPoint = vi.fn();
-    const binding = { writeDataPoint } as unknown as AnalyticsEngineDataset;
-    const backend = new AnalyticsEngineBackend({ binding });
-
-    await backend.write(
-      [
-        {
-          name: "orderCount",
-          unit: MetricUnit.Count,
-          value: 5,
-          dimensions: {},
-          timestamp: Date.now(),
-        },
-      ],
-      { namespace: "ecommerce", serviceName: "orders" },
-    );
-
-    expect(writeDataPoint).toHaveBeenCalledOnce();
-    const call = writeDataPoint.mock.calls[0]?.[0];
-    expect(call?.doubles[0]).toBe(5);
-  });
-
-  it("packs namespace and metric_name into blobs positionally", async () => {
-    const { AnalyticsEngineBackend } = await import("../../src/analyticsEngineBackend");
-    const writeDataPoint = vi.fn();
-    const backend = new AnalyticsEngineBackend({
-      binding: { writeDataPoint },
-    });
-
-    await backend.write(
-      [
-        {
-          name: "orderCount",
-          unit: MetricUnit.Count,
-          value: 1,
-          dimensions: {},
-          timestamp: Date.now(),
-        },
-      ],
-      { namespace: "ecommerce", serviceName: "orders" },
-    );
-
-    const call = writeDataPoint.mock.calls[0]?.[0];
-    expect(call?.blobs).toContain("ecommerce");
-    expect(call?.blobs).toContain("orderCount");
+    expect(backend.batches).toHaveLength(0);
+    expect(warn.mock.calls[0]?.[0]).toContain("no string");
   });
 });

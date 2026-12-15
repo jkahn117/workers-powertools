@@ -9,6 +9,9 @@ export default defineConfig({
     dts: true,
     sourcemap: true,
     outputOptions: { comments: { jsdoc: false } },
+    // Whitespace-only minification, as in the logger: identifiers stay readable and the
+    // source map points back to src/.
+    minify: { compress: false, mangle: false, codegen: { removeWhitespace: true } },
   },
   test: {
     include: ["tests/unit/**/*.test.ts"],

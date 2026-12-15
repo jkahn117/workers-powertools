@@ -7,8 +7,8 @@
  * Run: pnpm test (from this directory)
  */
 
-import { SELF } from "cloudflare:test";
-import { describe, it, expect } from "vitest";
+import { env, SELF } from "cloudflare:test";
+import { describe, it, expect, vi } from "vitest";
 
 describe("Items API", () => {
   describe("GET /items", () => {
@@ -62,8 +62,21 @@ describe("Items API", () => {
   });
 
   describe("Metrics middleware (after Step 3)", () => {
-    it.todo("request_duration metric is recorded for every route");
-    it.todo("itemCreated metric is recorded on POST /items");
+    it("writes request metrics and itemCreated to Analytics Engine on POST /items", async () => {
+      const writeDataPoint = vi.spyOn(env.METRICS, "writeDataPoint");
+      const response = await SELF.fetch("http://example.com/items", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-request-id": "req-metrics" },
+        body: JSON.stringify({ name: "Gadget" }),
+      });
+      expect(response.status).toBe(201);
+      await vi.waitFor(() => expect(writeDataPoint).toHaveBeenCalledTimes(3));
+      expect(writeDataPoint.mock.calls.map(([point]) => point?.blobs)).toEqual([
+        ["items-api", "hono-worker", "itemCreated", "Count", "req-metrics", "api"],
+        ["items-api", "hono-worker", "request_duration", "Milliseconds", "req-metrics", "/items", "POST", "201"],
+        ["items-api", "hono-worker", "request_count", "Count", "req-metrics", "/items", "POST", "201"],
+      ]);
+    });
     // Tip: injectMetrics auto-records duration; custom metrics need explicit calls.
   });
 

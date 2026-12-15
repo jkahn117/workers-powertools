@@ -1,230 +1,130 @@
-import { PowertoolsBase } from "@workers-powertools/commons";
-import type { MetricsConfig, MetricEntry, MetricsBackend, MetricContext } from "./types";
-import type { MetricUnit } from "./units";
+import type { CreateMetricsOptions, MetricDefinitions, MetricEntry, Metrics } from "./types";
+
+const PREFIX = "[workers-powertools/metrics]";
+
+/** Analytics Engine takes 20 blobs; five hold namespace, service, metric, unit and requestId. */
+const MAX_DIMENSIONS = 15;
+/** Analytics Engine's index limit. The metric name is the index. */
+const MAX_NAME_BYTES = 96;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
- * Business metrics utility for Cloudflare Workers.
+ * Declares each metric's unit and dimensions once, at module scope. The
+ * declared order of dimensions is the column order in Analytics Engine.
  *
- * Provides an ergonomic API for emitting named business metrics
- * (successfulBooking, deckGenerated, failedPayment) with a namespace,
- * dimensions, and units — modelled after Lambda Powertools Metrics.
- *
- * The default backend is Cloudflare Pipelines (→ R2/Iceberg), which
- * writes named-field JSON records queryable by column name. The
- * AnalyticsEngineBackend is available as an explicit opt-in for users
- * with existing Analytics Engine dashboards.
- *
- * Do not use this utility to re-emit infrastructure signals that the
- * Workers platform already provides for free (request count, CPU time,
- * error rate, p99 latency). Those are available via the Workers Metrics
- * dashboard and GraphQL API at zero cost.
- *
- * Two flush modes:
- * - **Buffered (default):** metrics are queued and written together.
- *   In fetch handlers call ctx.waitUntil(metrics.flush()).
- *   In DO contexts with this.ctx, call this.ctx.waitUntil(metrics.flush()).
- *   Without ExecutionContext, call metrics.flushSync().
- * - **Auto-flush:** set autoFlush: true to write each metric immediately
- *   on addMetric(). Use in alarm handlers and queue consumers.
- *
- * Concurrency safety: dimensions are passed per-metric via addMetric()
- * rather than accumulated on the instance. This avoids shared mutable
- * state that would be clobbered by concurrent requests in the same
- * Workers isolate. Use defaultDimensions for static dimensions (environment,
- * version) that apply to every metric.
+ * Throws on a declaration that could not be written consistently: an empty
+ * or over-long name, more than 15 dimensions, or a repeated dimension.
+ * Those are configuration errors, so they surface when the Worker starts.
  */
-export class Metrics extends PowertoolsBase {
-  private readonly namespace: string;
-  private readonly defaultDimensions: Record<string, string>;
-  private readonly entries: Array<MetricEntry> = [];
-  private readonly autoFlush: boolean;
-  private backend: MetricsBackend | undefined;
-  private correlationId: string | undefined;
-
-  constructor(config?: MetricsConfig) {
-    super(config);
-
-    this.namespace = this.resolveConfig(
-      config?.namespace,
-      typeof globalThis !== "undefined"
-        ? // A namespace a deployment sets as a global; passed through as it is.
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-          ((globalThis as Record<string, unknown>)["POWERTOOLS_METRICS_NAMESPACE"] as string | undefined)
-        : undefined,
-      "default_namespace",
-    );
-
-    this.defaultDimensions = { ...config?.defaultDimensions };
-    this.autoFlush = config?.autoFlush ?? false;
-    this.backend = config?.backend;
-  }
-
-  /**
-   * Set or replace the metrics backend.
-   *
-   * Call this in your fetch handler (or per-request in Hono middleware)
-   * after the env binding is available.
-   *
-   * If the new backend wraps the same binding reference as the current
-   * one, the call is skipped — avoiding unnecessary object creation
-   * on every request when the binding doesn't change.
-   *
-   * @example
-   * // Pipelines (recommended)
-   * metrics.setBackend(new PipelinesBackend({ binding: env.METRICS_PIPELINE }));
-   *
-   * // Analytics Engine (explicit opt-in — see AnalyticsEngineBackend docs)
-   * metrics.setBackend(new AnalyticsEngineBackend({ binding: env.ANALYTICS }));
-   */
-  setBackend(backend: MetricsBackend): void {
-    const current = this.backend;
-    if (
-      current &&
-      "binding" in current &&
-      typeof current.binding === "object" &&
-      "binding" in backend &&
-      current.binding === backend.binding
-    ) {
-      return;
+export function defineMetrics<const D extends MetricDefinitions>(definitions: D): D {
+  const encoder = new TextEncoder();
+  for (const [name, { dimensions = [] }] of Object.entries(definitions)) {
+    if (!name || encoder.encode(name).length > MAX_NAME_BYTES) {
+      throw new TypeError(`${PREFIX} Metric name "${name}" must be 1 to ${MAX_NAME_BYTES} bytes.`);
     }
-    this.backend = backend;
+    if (dimensions.length > MAX_DIMENSIONS) {
+      throw new TypeError(`${PREFIX} Metric "${name}" declares more than ${MAX_DIMENSIONS} dimensions.`);
+    }
+    for (const [index, dimension] of dimensions.entries()) {
+      if (dimensions.indexOf(dimension) !== index) {
+        throw new TypeError(`${PREFIX} Metric "${name}" declares "${dimension}" twice.`);
+      }
+    }
   }
+  return definitions;
+}
 
-  /**
-   * Set the correlation ID for the current request context.
-   *
-   * Included in the MetricContext passed to backends on every flush,
-   * so metrics and logs can be correlated in the same query.
-   * Cleared automatically after each flush.
-   */
-  setCorrelationId(id: string): void {
-    this.correlationId = id;
-  }
+function readEnv(env: object | undefined, key: string): string | undefined {
+  const value: unknown = env ? Object.getOwnPropertyDescriptor(env, key)?.value : undefined;
+  return typeof value === "string" && value ? value : undefined;
+}
 
-  /**
-   * Record a named business metric with per-call dimensions.
-   *
-   * Dimensions are passed explicitly per metric rather than accumulated
-   * on the instance. This avoids shared mutable state that would be
-   * clobbered by concurrent requests in the same Workers isolate.
-   *
-   * The entry's final dimensions are: defaultDimensions merged with
-   * the per-call dimensions (per-call keys override defaults).
-   *
-   * In buffered mode (default), the entry is queued until flush() or
-   * flushSync() is called. In autoFlush mode, it is written immediately.
-   *
-   * @example
-   * metrics.addMetric("successfulBooking", MetricUnit.Count, 1, { paymentMethod: "card" });
-   * metrics.addMetric("orderLatency", MetricUnit.Milliseconds, 142, { route: "/orders" });
-   * metrics.addMetric("itemCreated", MetricUnit.Count, 1);
-   */
-  addMetric(name: string, unit: MetricUnit, value: number, dimensions?: Record<string, string>): void {
-    const entry: MetricEntry = {
-      name,
-      unit,
-      value,
-      dimensions: {
-        ...this.defaultDimensions,
-        ...dimensions,
-      },
-      timestamp: Date.now(),
-    };
+/**
+ * Creates a recorder for one unit of work: a request, a queue batch, a
+ * cron run or a Durable Object call. `add()` buffers data points and
+ * `flush()` writes them.
+ *
+ * Holds no module-scope state, so concurrent requests in one isolate never
+ * see each other's data points or request ID. Neither method throws.
+ */
+export function createMetrics<const D extends MetricDefinitions>(options: CreateMetricsOptions<D>): Metrics<D> {
+  const { definitions, backend, request, env, defaultDimensions } = options;
+  const context = {
+    namespace: options.namespace || readEnv(env, "POWERTOOLS_METRICS_NAMESPACE") || "default_namespace",
+    service: options.service || readEnv(env, "POWERTOOLS_SERVICE_NAME") || "service_undefined",
+    requestId: options.requestId || request?.headers.get("x-request-id") || request?.headers.get("cf-ray") || "",
+  };
+  const limit = backend?.maxDataPoints ?? Infinity;
+  const pending: Array<MetricEntry> = [];
+  const warned = new Set<string>();
+  let accepted = 0;
+  let dropped = 0;
+  let reported = 0;
 
-    if (this.autoFlush) {
-      this.writeSingle(entry);
-    } else {
-      this.entries.push(entry);
+  function warnOnce(key: string, message: string): void {
+    if (!warned.has(key)) {
+      warned.add(key);
+      console.warn(`${PREFIX} ${message}`);
     }
   }
 
-  /**
-   * Flush all buffered metrics via the configured backend.
-   *
-   * Returns a Promise so it can be used with ctx.waitUntil():
-   *   ctx.waitUntil(metrics.flush())
-   *
-   * No-op when autoFlush is true — metrics are already written on addMetric().
-   * No-op when no entries are buffered.
-   */
-  async flush(): Promise<void> {
-    const backend = this.requireBackend();
-    if (!backend) {
-      return;
-    }
+  return {
+    add(name, value, dimensions) {
+      try {
+        const definition = Object.hasOwn(definitions, name) ? definitions[name] : undefined;
+        if (!definition) {
+          warnOnce(name, `Metric "${name}" is not declared; data point dropped. Declare it in defineMetrics().`);
+          return;
+        }
+        if (accepted >= limit) {
+          dropped++;
+          return;
+        }
+        const given: Readonly<Record<string, unknown>> = dimensions ?? {};
+        const declared = definition.dimensions ?? [];
+        for (const key of Object.keys(given)) {
+          if (!declared.includes(key)) {
+            warnOnce(`${name}\u0000${key}`, `Dimension "${key}" is not declared for metric "${name}"; ignored.`);
+          }
+        }
+        pending.push({
+          name,
+          unit: definition.unit,
+          value,
+          dimensions: declared.map((key) => [key, String(given[key] ?? defaultDimensions?.[key] ?? "")] as const),
+          timestamp: Date.now(),
+        });
+        accepted++;
+      } catch (error) {
+        warnOnce("\u0000add", `add() failed; data point dropped: ${errorMessage(error)}`);
+      }
+    },
 
-    if (this.entries.length === 0) {
-      return;
-    }
-
-    const toWrite = [...this.entries];
-    const context = this.buildContext();
-    this.clearEntries();
-
-    await backend.write(toWrite, context);
-  }
-
-  /**
-   * Synchronously flush all buffered metrics (fire-and-forget).
-   *
-   * Safe to call in Durable Object RPC methods and alarm handlers where
-   * ExecutionContext is not always available. The backend's writeSync()
-   * implementation handles async delivery internally.
-   *
-   * No-op when autoFlush is true.
-   * No-op when no entries are buffered.
-   */
-  flushSync(): void {
-    const backend = this.requireBackend();
-    if (!backend) {
-      return;
-    }
-
-    if (this.entries.length === 0) {
-      return;
-    }
-
-    const toWrite = [...this.entries];
-    const context = this.buildContext();
-    this.clearEntries();
-
-    backend.writeSync(toWrite, context);
-  }
-
-  private writeSingle(entry: MetricEntry): void {
-    const backend = this.requireBackend();
-    if (!backend) {
-      return;
-    }
-    backend.writeSync([entry], this.buildContext());
-  }
-
-  private buildContext(): MetricContext {
-    const context: MetricContext = {
-      namespace: this.namespace,
-      serviceName: this.serviceName,
-    };
-
-    if (this.correlationId) {
-      context.correlationId = this.correlationId;
-    }
-
-    return context;
-  }
-
-  private clearEntries(): void {
-    this.entries.length = 0;
-    this.correlationId = undefined;
-  }
-
-  // Returns the backend, or warns and returns undefined when none is set.
-  private requireBackend(): MetricsBackend | undefined {
-    if (!this.backend) {
-      console.warn(
-        "[Metrics] No backend configured. Call setBackend() with a PipelinesBackend or AnalyticsEngineBackend before flushing.",
-      );
-      return undefined;
-    }
-    return this.backend;
-  }
+    async flush() {
+      if (dropped > reported) {
+        console.warn(
+          `${PREFIX} Dropped ${dropped - reported} data points over the backend's limit of ${limit} per invocation.`,
+        );
+        reported = dropped;
+      }
+      if (pending.length === 0) {
+        return;
+      }
+      const batch = pending.splice(0);
+      if (!backend) {
+        console.warn(`${PREFIX} No backend; ${batch.length} data points dropped.`);
+        return;
+      }
+      try {
+        await backend.write(batch, context);
+      } catch (error) {
+        console.warn(
+          `${PREFIX} Backend write failed for a batch of ${batch.length} data points: ${errorMessage(error)}`,
+        );
+      }
+    },
+  };
 }

@@ -1,18 +1,25 @@
 /**
  * @workers-powertools/metrics
  *
- * Named business metrics for Cloudflare Workers — modelled after
- * Lambda Powertools Metrics. Emits successfulBooking, deckGenerated,
- * failedPayment-style events with a namespace, dimensions, and units.
- *
- * Default backend: Cloudflare Pipelines → R2/Iceberg (named columns).
- * Opt-in backend: Analytics Engine (positional blobs — see limitations).
+ * Named business metrics for Cloudflare Workers. Declare each metric's
+ * unit and dimensions once with `defineMetrics`, create one recorder per
+ * request with `createMetrics`, and write to Workers Analytics Engine
+ * (default) or a Basin Pipelines stream.
  */
 
-export { Metrics } from "./metrics";
+export { createMetrics, defineMetrics } from "./metrics";
 export { MetricUnit } from "./units";
-export { PipelinesBackend } from "./pipelinesBackend";
 export { AnalyticsEngineBackend } from "./analyticsEngineBackend";
-export type { MetricsConfig, MetricEntry, MetricsBackend, MetricContext } from "./types";
-export type { PipelinesBackendOptions, PipelineBinding } from "./pipelinesBackend";
+export { PipelinesBackend } from "./pipelinesBackend";
+export type {
+  CreateMetricsOptions,
+  DimensionsOf,
+  MetricContext,
+  MetricDefinition,
+  MetricDefinitions,
+  MetricEntry,
+  Metrics,
+  MetricsBackend,
+} from "./types";
 export type { AnalyticsEngineBackendOptions } from "./analyticsEngineBackend";
+export type { PipelineBinding, PipelinesBackendOptions } from "./pipelinesBackend";

@@ -24,7 +24,6 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
-        pipelines: ["METRICS_PIPELINE"],
         kvNamespaces: ["IDEMPOTENCY_KV"],
       },
     }),

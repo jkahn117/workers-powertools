@@ -18,8 +18,10 @@
  *           durationMs. POWERTOOLS_SERVICE_NAME and POWERTOOLS_LOG_LEVEL are
  *           read from env.
  *
- * Metrics — injectMetrics resolves PipelinesBackend from env.METRICS_PIPELINE
- *           and flushes after every response.
+ * Metrics — injectMetrics creates one recorder per request as c.var.metrics,
+ *           records request_duration and request_count, and flushes to the
+ *           Analytics Engine dataset bound as env.METRICS after the response.
+ *           Business metrics are declared once with defineMetrics.
  *
  * Idempotency — injectIdempotency applied per-route to POST /items only.
  *
@@ -28,27 +30,31 @@
 
 import { Hono } from "hono";
 
-import { Metrics, MetricUnit } from "@workers-powertools/metrics";
-import { PipelinesBackend } from "@workers-powertools/metrics/pipelines";
-import type { PipelineBinding } from "@workers-powertools/metrics/pipelines";
+import { defineMetrics, MetricUnit } from "@workers-powertools/metrics";
+import { AnalyticsEngineBackend } from "@workers-powertools/metrics/analytics-engine";
 import { injectIdempotency } from "@workers-powertools/hono/idempotency";
 import { injectLogger } from "@workers-powertools/hono/logger";
 import { injectMetrics } from "@workers-powertools/hono/metrics";
 import type { LoggerVariables } from "@workers-powertools/hono/logger";
+import type { MetricsVariables } from "@workers-powertools/hono/metrics";
 import { IdempotencyConfig } from "@workers-powertools/idempotency";
 import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
 export interface Env {
   // POWERTOOLS_SERVICE_NAME, POWERTOOLS_LOG_LEVEL, POWERTOOLS_METRICS_NAMESPACE
   // set as vars in wrangler.jsonc — applied automatically by the middleware.
-  METRICS_PIPELINE: PipelineBinding;
+  METRICS: AnalyticsEngineDataset;
   IDEMPOTENCY_KV: KVNamespace;
 }
 
 type Item = { id: string; name: string; createdAt: string };
 
-// namespace resolved from env vars at runtime.
-const metrics = new Metrics();
+// Each metric's dimensions are declared once, in a fixed order: that order is
+// the Analytics Engine column layout (blob6 onward). Namespace and service
+// come from POWERTOOLS_METRICS_NAMESPACE and POWERTOOLS_SERVICE_NAME.
+const metricDefinitions = defineMetrics({
+  itemCreated: { unit: MetricUnit.Count, dimensions: ["source"] },
+});
 
 // Lazily initialised on first request — env bindings unavailable at module scope.
 let persistenceLayer: KVPersistenceLayer | undefined;
@@ -76,10 +82,6 @@ class ItemService {
     const id = crypto.randomUUID();
     const item: Item = { id, name, createdAt: new Date().toISOString() };
     this.store.set(id, item);
-    metrics.addMetric("itemCreated", MetricUnit.Count, 1, {
-      route: "/items",
-      method: "POST",
-    });
     return item;
   }
 
@@ -90,15 +92,16 @@ class ItemService {
 
 const service = new ItemService();
 
-const app = new Hono<{ Bindings: Env; Variables: LoggerVariables }>();
+const app = new Hono<{ Bindings: Env; Variables: LoggerVariables & MetricsVariables<typeof metricDefinitions> }>();
 
 // ── Global middleware ────────────────────────────────────────────────────────
 // Ordered: logger first (c.var.log available to everything downstream),
 // then metrics (records duration after the handler completes).
 app.use(injectLogger());
 app.use(
-  injectMetrics(metrics, {
-    backendFactory: (env) => new PipelinesBackend({ binding: env["METRICS_PIPELINE"] as PipelineBinding }),
+  injectMetrics({
+    definitions: metricDefinitions,
+    backend: (env: Env) => new AnalyticsEngineBackend({ binding: env.METRICS }),
   }),
 );
 
@@ -125,6 +128,7 @@ app.post(
       return c.json({ error: "Missing required field: name" }, 400);
     }
     const item = await service.create(body.name);
+    c.var.metrics.add("itemCreated", 1, { source: "api" });
     c.var.log.set({ item: { id: item.id } });
     c.var.log.info("Item created");
     return c.json(item, 201);
