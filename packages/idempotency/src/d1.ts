@@ -98,7 +98,8 @@ export class D1PersistenceLayer implements PersistenceLayer {
 
   async putRecord(record: IdempotencyRecord): Promise<void> {
     // Insert, or take over a row that has expired, in one statement. D1 runs each statement
-    // atomically, so when a live row exists nothing changes and the claim fails.
+    // atomically, so when a live row exists nothing changes and the claim fails. A row with status
+    // EXPIRED counts as expired: 0.x's status type allowed it, though this package never wrote it.
     const { meta } = await this.binding
       .prepare(
         `INSERT INTO ${this.tableName} (idempotency_key, status, expires_at, result, payload_hash)

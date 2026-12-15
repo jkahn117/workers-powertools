@@ -1,8 +1,8 @@
 /**
- * Status of an idempotency record. `EXPIRED` is never written by this package; a record with that
- * status is read as absent.
+ * Status of an idempotency record. 0.x also listed `EXPIRED`, which no version of this package
+ * writes; the bundled layers still read a stored `EXPIRED` record as absent.
  */
-export type IdempotencyStatus = "IN_PROGRESS" | "COMPLETED" | "EXPIRED";
+export type IdempotencyStatus = "IN_PROGRESS" | "COMPLETED";
 
 /**
  * A stored idempotency record.

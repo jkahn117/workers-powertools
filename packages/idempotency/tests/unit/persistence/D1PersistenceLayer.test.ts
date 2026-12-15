@@ -133,6 +133,14 @@ describe("D1PersistenceLayer", () => {
     await expect(layer.getRecord("k")).resolves.toMatchObject({ status: "IN_PROGRESS", result: undefined });
   });
 
+  it("putRecord takes over a live row with status EXPIRED, which 0.x's status type allowed", async () => {
+    insertRow("k", "EXPIRED", Date.now() + 60_000, '"old"');
+
+    await layer.putRecord({ idempotencyKey: "k", status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 });
+
+    await expect(layer.getRecord("k")).resolves.toMatchObject({ status: "IN_PROGRESS", result: undefined });
+  });
+
   it("a request that read an expired record cannot remove a newer claim", async () => {
     insertRow("k", "IN_PROGRESS", Date.now() - 1);
     let releaseFirstDelete!: () => void;

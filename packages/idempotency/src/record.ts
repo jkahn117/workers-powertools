@@ -22,6 +22,8 @@ export function parseRecord(value: unknown, idempotencyKey: string, now: number)
   if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) {
     throw malformedRecordError(idempotencyKey);
   }
+  // 0.x's IdempotencyStatus type allowed EXPIRED, so custom code may have stored it; this package
+  // never wrote it.
   if (expiresAt <= now || status === "EXPIRED") {
     return undefined;
   }
