@@ -18,10 +18,13 @@
  *           durationMs. POWERTOOLS_SERVICE_NAME and POWERTOOLS_LOG_LEVEL are
  *           read from env.
  *
- * Metrics — injectMetrics creates one recorder per request as c.var.metrics,
- *           records request_duration and request_count, and flushes to the
- *           Analytics Engine dataset bound as env.METRICS after the response.
- *           Business metrics are declared once with defineMetrics.
+ * Metrics — injectMetrics creates one recorder per request as c.var.metrics
+ *           and flushes it to the Analytics Engine dataset bound as
+ *           env.METRICS after the response. Business metrics are declared
+ *           once with defineMetrics. Registered after injectLogger, it uses
+ *           the logger's requestId. Per-route request_duration and
+ *           request_count are opt-in with requestMetrics: true; the logger
+ *           line already carries route, status and durationMs.
  *
  * Idempotency — injectIdempotency applied per-route to POST /items only.
  *
@@ -96,7 +99,8 @@ const app = new Hono<{ Bindings: Env; Variables: LoggerVariables & MetricsVariab
 
 // ── Global middleware ────────────────────────────────────────────────────────
 // Ordered: logger first (c.var.log available to everything downstream),
-// then metrics (records duration after the handler completes).
+// then metrics, which reads c.var.log.requestId so data points and the log
+// line share one request ID.
 app.use(injectLogger());
 app.use(
   injectMetrics({

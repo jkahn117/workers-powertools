@@ -150,11 +150,14 @@ export default {
 
     // One logger and one metrics recorder per request. Nothing is shared between requests.
     const log = createLogger({ request, env, ctx });
+    // requestId: log.requestId gives the data points the logger's ID, including the
+    // UUID it generates when the request has no x-request-id or cf-ray header.
     const metrics = createMetrics({
       definitions: metricDefinitions,
       backend: new AnalyticsEngineBackend({ binding: env.METRICS }),
       request,
       env,
+      requestId: log.requestId,
     });
 
     let response: Response | undefined;

@@ -34,6 +34,25 @@ describe("defineMetrics", () => {
     expect(definitions.orderPlaced.dimensions).toEqual(["paymentMethod", "region"]);
   });
 
+  it("returns a frozen copy, so later changes to the input cannot move columns", () => {
+    const dimensions = ["paymentMethod", "region"];
+    const input = { orderPlaced: { unit: MetricUnit.Count, dimensions } };
+    const defined = defineMetrics(input);
+    dimensions.reverse();
+    input.orderPlaced.unit = MetricUnit.None;
+    expect(defined).not.toBe(input);
+    expect(defined.orderPlaced).toEqual({ unit: "Count", dimensions: ["paymentMethod", "region"] });
+    expect(Object.isFrozen(defined)).toBe(true);
+    expect(Object.isFrozen(defined.orderPlaced)).toBe(true);
+    expect(Object.isFrozen(defined.orderPlaced.dimensions)).toBe(true);
+  });
+
+  it("keeps a metric named __proto__ as its own entry in the copy", () => {
+    const defined = defineMetrics({ ["__proto__"]: { unit: MetricUnit.Count } });
+    expect(Object.hasOwn(defined, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(defined)).toBe(Object.prototype);
+  });
+
   it("rejects more than 15 dimensions", () => {
     const dimensions = Array.from({ length: 16 }, (_, index) => `d${index}`);
     expect(() => defineMetrics({ wide: { unit: MetricUnit.Count, dimensions } })).toThrow(/15 dimensions/);
@@ -94,6 +113,21 @@ describe("createMetrics / context", () => {
       await metrics.flush();
     }
     expect(backend.batches.map((batch) => batch.context.requestId)).toEqual(["explicit", "header", "ray"]);
+  });
+});
+
+describe("createMetrics / request ID length", () => {
+  it("keeps the first 128 characters of a long request ID", async () => {
+    const backend = recordingBackend();
+    const long = "x".repeat(200);
+    for (const metrics of [
+      createMetrics({ definitions, backend, request: request({ "x-request-id": long }) }),
+      createMetrics({ definitions, backend, requestId: long }),
+    ]) {
+      metrics.add("heartbeat", 1);
+      await metrics.flush();
+    }
+    expect(backend.batches.map((batch) => batch.context.requestId)).toEqual(["x".repeat(128), "x".repeat(128)]);
   });
 });
 
@@ -194,6 +228,39 @@ describe("createMetrics / declared dimensions", () => {
     ]);
   });
 
+  it("never fills a dimension from an inherited property", async () => {
+    const backend = recordingBackend();
+    const inherited = defineMetrics({
+      prototypeNames: {
+        unit: MetricUnit.Count,
+        dimensions: ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"],
+      },
+    });
+    const metrics = createMetrics({ definitions: inherited, backend, defaultDimensions: {} });
+    metrics.add("prototypeNames", 1);
+    metrics.add("prototypeNames", 1, {});
+    await metrics.flush();
+    for (const entry of backend.batches[0]?.entries ?? []) {
+      expect(entry.dimensions.map(([, value]) => value)).toEqual(["", "", "", "", ""]);
+    }
+    expect(backend.batches[0]?.entries).toHaveLength(2);
+  });
+
+  it("drops every data point when the definitions did not come from defineMetrics, warning once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const backend = recordingBackend();
+    const handMade = { heartbeat: { unit: MetricUnit.Count } };
+    for (const unchecked of [handMade, { ...definitions }]) {
+      const metrics = createMetrics({ definitions: unchecked, backend });
+      metrics.add("heartbeat", 1);
+      metrics.add("heartbeat", 1);
+      await metrics.flush();
+    }
+    expect(backend.batches).toHaveLength(0);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[0]?.[0]).toContain("did not come from defineMetrics()");
+  });
+
   it("rejects undeclared metrics and dimensions at compile time", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const metrics = createMetrics({ definitions, backend: recordingBackend() });
@@ -209,14 +276,14 @@ describe("createMetrics / declared dimensions", () => {
   it("passes the declared unit, the value and a timestamp", async () => {
     const backend = recordingBackend();
     const metrics = createMetrics({ definitions, backend });
+    const before = Date.now();
     metrics.add("orderLatency", 142, { route: "/orders" });
+    const after = Date.now();
     await metrics.flush();
-    expect(backend.batches[0]?.entries[0]).toMatchObject({
-      name: "orderLatency",
-      unit: "Milliseconds",
-      value: 142,
-      timestamp: expect.any(Number),
-    });
+    const entry = backend.batches[0]?.entries[0];
+    expect(entry).toMatchObject({ name: "orderLatency", unit: "Milliseconds", value: 142 });
+    expect(entry?.timestamp).toBeGreaterThanOrEqual(before);
+    expect(entry?.timestamp).toBeLessThanOrEqual(after);
   });
 });
 
@@ -337,6 +404,23 @@ describe("createMetrics / never throws", () => {
     metrics.add("heartbeat", 1);
     await expect(metrics.flush()).resolves.toBeUndefined();
     expect(warn.mock.calls[0]?.[0]).toContain("No backend");
+  });
+
+  it("drops a value that is not a finite number and warns once per metric", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const backend = recordingBackend(3);
+    const metrics = createMetrics({ definitions, backend });
+    const add = metrics.add as (name: string, value: unknown) => void;
+    for (const value of [Number.NaN, Infinity, -Infinity, 1n, "1", undefined, null, {}]) {
+      add("heartbeat", value);
+    }
+    add("orderLatency", Number.NaN);
+    add("heartbeat", 0);
+    add("heartbeat", -2.5);
+    await metrics.flush();
+    expect(backend.batches[0]?.entries.map((entry) => entry.value)).toEqual([0, -2.5]);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[0]?.[0]).toContain('Metric "heartbeat" value must be a finite number');
   });
 
   it("does not throw from add when a dimension value cannot be converted", async () => {

@@ -90,16 +90,26 @@ Hono's default `onError` also prints the thrown error with `console.error`. Set 
 
 ### `injectMetrics(options)`
 
-Creates one [metrics recorder](../metrics) per request, stores it as `c.var.metrics`, records `request_duration` (milliseconds) and `request_count` with `route`, `method` and `status` after the handler, then flushes through `ctx.waitUntil()`. Without an `ExecutionContext`, as under `app.request()` in tests, it awaits the flush instead.
+Creates one [metrics recorder](../metrics) per request, stores it as `c.var.metrics`, and flushes it through `ctx.waitUntil()` after the handler. The flush also runs when the handler chain throws, so points the handler already added are written.
 
-`route` is resolved as in `injectLogger`: the template of the route whose handler answered. When no handler route answered, it is the constant `/*`, never the raw path, so the dimension stays low-cardinality.
+Without an `ExecutionContext`, as under `app.request()` in tests, the middleware awaits the flush before it returns. A backend whose `write` never settles then holds the response open. Give a test backend that resolves, or pass an `ExecutionContext` as the fourth argument to `app.request()`.
 
 Options are the [`createMetrics` options](../metrics#api) except `request`, `requestId` and `env`, which come from the Hono context, plus:
 
-- `definitions`: your `defineMetrics` result. `request_duration` and `request_count` are reserved; declaring either throws when the middleware is created.
+- `definitions`: your `defineMetrics` result, passed unchanged.
 - `backend`: a function that builds the backend from `c.env` on each request.
+- `requestMetrics`: set to `true` to also record `request_duration` (milliseconds) and `request_count` with `route`, `method` and `status`. Off by default. The Workers dashboard already reports request counts and latency per Worker, and `injectLogger` writes `route`, `status` and `durationMs` on every event, so turn this on only if you need per-route counts in your metrics dataset.
 
-`requestId` comes from `x-request-id`, then `cf-ray`, as in the logger. A backend that fails, or a `backend` function that throws, logs a warning and never changes the response.
+With `requestMetrics: true`:
+
+- `route` is resolved as in `injectLogger`: the template of the route whose handler answered. When no handler route answered, it is the constant `/*`, never the raw path, so the dimension stays low-cardinality.
+- If the handler chain throws out of `next()`, as Hono 4 does with a thrown value that is not an `Error`, the request is recorded with status `500` and the value is rethrown unchanged.
+- Two data points of the backend's limit are kept for the request metrics, so a handler that adds too many cannot push them out. With Analytics Engine, the handler's own points are capped at 248 instead of 250. Backends without a limit, such as `PipelinesBackend`, are not affected. The request metrics are written in a second `write` call.
+- `request_duration` and `request_count` are reserved names: declaring either in `definitions` throws when the middleware is created.
+
+The request ID is `c.var.log.requestId` when `injectLogger` is registered before `injectMetrics`, so data points and the log line share it, including the UUID the logger generates when the request has no header. Register them in that order. Otherwise it comes from `x-request-id`, then `cf-ray`, or is `""`. A backend that fails, or a `backend` function that throws, logs a warning and never changes the response.
+
+`c.var.metrics` is for the request. A call to `add()` after the middleware has flushed, for example from a promise the handler did not await, is dropped with one `console.warn`.
 
 ```typescript
 import { Hono } from "hono";
@@ -124,7 +134,7 @@ app.post("/items", (c) => {
 });
 ```
 
-In Analytics Engine, `request_duration` and `request_count` write `route` to `blob6`, `method` to `blob7` and `status` to `blob8`.
+With `requestMetrics: true`, `request_duration` and `request_count` write `route` to `blob6`, `method` to `blob7` and `status` to `blob8` in Analytics Engine.
 
 ### `injectIdempotency(options)`
 
@@ -175,6 +185,7 @@ const idempotencyConfig = new IdempotencyConfig({
 
 const app = new Hono<{ Bindings: Env; Variables: LoggerVariables & MetricsVariables<typeof definitions> }>();
 
+// injectLogger first, so injectMetrics uses the logger's requestId.
 app.use(injectLogger());
 app.use(
   injectMetrics({
@@ -208,4 +219,4 @@ export default app;
 
 ## Hono version
 
-The peer range is `hono@^4.10.0 || ^5.0.0`. On Hono 5, `route` is the route whose handler answered. On Hono 4.10 and later 4.x releases it is the last matched route, which is `/*` in an app with a catch-all route. Hono 4 also rethrows a thrown value that is not an `Error` instead of passing it to `onError`; the event is still written. To find the route whose handler answered, the middleware watches `c.req.routeIndex` while the request is dispatched: Hono's compose sets it before each matched route runs, and Hono 5 sets it back when that route's `next()` settles. If the property cannot be watched, or the restore is never seen (Hono 4 does not restore it), the middleware falls back to the last matched route, `routePath(c, -1)` from `hono/route`, and leaves `route` out when that is an `ALL` wildcard. Wrapping the final handler in `every()` from `hono/combine` also sets `routeIndex`, and can make `route` go missing for that route.
+The peer range is `hono@^4.10.0 || ^5.0.0`. On Hono 5, `route` is the route whose handler answered. On Hono 4.10 and later 4.x releases it is the last matched route, which is `/*` in an app with a catch-all route. Hono 4 also rethrows a thrown value that is not an `Error` instead of passing it to `onError`; the event is still written, and `injectMetrics` still flushes and, with `requestMetrics: true`, records status `500`. To find the route whose handler answered, the middleware watches `c.req.routeIndex` while the request is dispatched: Hono's compose sets it before each matched route runs, and Hono 5 sets it back when that route's `next()` settles. If the property cannot be watched, or the restore is never seen (Hono 4 does not restore it), the middleware falls back to the last matched route, `routePath(c, -1)` from `hono/route`, and leaves `route` out when that is an `ALL` wildcard. Wrapping the final handler in `every()` from `hono/combine` also sets `routeIndex`, and can make `route` go missing for that route.

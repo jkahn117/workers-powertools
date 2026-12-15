@@ -25,7 +25,10 @@ export interface MetricContext {
   namespace: string;
   /** The service that recorded the metrics. */
   service: string;
-  /** The request ID from the `requestId` option, `x-request-id` or `cf-ray`; empty when there is none. */
+  /**
+   * The request ID from the `requestId` option, `x-request-id` or `cf-ray`,
+   * cut to its first 128 characters; empty when there is none.
+   */
   requestId: string;
 }
 
@@ -56,7 +59,7 @@ export interface MetricsBackend {
 
 /** Options for `createMetrics`. */
 export interface CreateMetricsOptions<D extends MetricDefinitions> {
-  /** The declarations from `defineMetrics`. */
+  /** The object `defineMetrics` returned, unchanged. Any other object has every data point dropped. */
   definitions: D;
   /** Where to write. Without one, `flush()` warns and drops the data points. */
   backend: MetricsBackend | undefined;
@@ -66,7 +69,11 @@ export interface CreateMetricsOptions<D extends MetricDefinitions> {
   service?: string;
   /** Incoming request. Supplies `requestId` from `x-request-id`, then `cf-ray`. */
   request?: Request;
-  /** Overrides the request ID taken from headers. */
+  /**
+   * Overrides the request ID taken from headers. Pass the logger's
+   * `log.requestId` so metrics and log lines share one ID. Cut to 128
+   * characters.
+   */
   requestId?: string;
   /** Worker bindings. Read for `POWERTOOLS_METRICS_NAMESPACE` and `POWERTOOLS_SERVICE_NAME`. */
   env?: object;
@@ -76,7 +83,7 @@ export interface CreateMetricsOptions<D extends MetricDefinitions> {
 
 /** Records data points for one unit of work. Create one per request. */
 export interface Metrics<D extends MetricDefinitions> {
-  /** Records one data point. Never throws; misuse warns once and is dropped. */
+  /** Records one data point. `value` must be a finite number. Never throws; misuse warns once and is dropped. */
   add<N extends keyof D & string>(name: N, value: number, dimensions?: DimensionsOf<D[N]>): void;
   /** Writes the recorded data points. Never rejects. Pass it to `ctx.waitUntil()`. */
   flush(): Promise<void>;

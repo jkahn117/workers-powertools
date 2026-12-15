@@ -64,6 +64,17 @@ export default {
 
 For a queue consumer, cron trigger or Durable Object method, leave out `request` and pass `requestId` if you have one. Call `flush()` once the work is done; in a Durable Object, pass it to `this.ctx.waitUntil()`.
 
+### Sharing the request ID with the logger
+
+Without an `x-request-id` or `cf-ray` header, the [logger](../logger) generates a UUID and metrics write `""`. To give both the same ID, create the logger first and pass its ID on:
+
+```typescript
+const log = createLogger({ request, env, ctx });
+const metrics = createMetrics({ definitions, backend, request, env, requestId: log.requestId });
+```
+
+Outside HTTP, pass the same `requestId` to both `createLogger` and `createMetrics`. Under Hono, register `injectLogger` before `injectMetrics` and the middleware does this for you.
+
 ## Declared dimensions
 
 Analytics Engine has no named columns. A data point is an ordered list of strings (`blob1` to `blob20`) and numbers (`double1` to `double20`), and queries read them by position. If one call passes `{ paymentMethod, region }` and another passes `{ region, paymentMethod }`, or leaves `paymentMethod` out, the region lands in a different column, and queries that read that column return wrong numbers without an error.
@@ -74,8 +85,11 @@ So each metric declares its dimensions once, in a fixed order, and every data po
 - A dimension the metric does not declare is ignored, with one `console.warn` per recorder. It never shifts the other columns.
 - A metric that is not declared is dropped, with one `console.warn` per recorder.
 - `defaultDimensions` in `createMetrics` fills declared dimensions that a call leaves out. Metrics that do not declare the key ignore it.
+- Only own properties of the dimensions object and of `defaultDimensions` are read, so a dimension named `constructor` or `toString` is `""` when left out.
 
-`defineMetrics` throws when the Worker starts if a metric name is empty or longer than 96 bytes, if a metric declares more than 15 dimensions, or if it declares the same dimension twice.
+`defineMetrics` throws when the Worker starts if a metric name is empty or longer than 96 bytes, if a metric declares more than 15 dimensions, or if it declares the same dimension twice. It returns a frozen copy of the declarations. `createMetrics` accepts only an object that `defineMetrics` returned: pass it on unchanged, and do not spread or merge it. With any other object, every data point is dropped, with one `console.warn` per recorder.
+
+Declare each metric name once per dataset. Two declarations of the same name with different dimensions write different values to the same columns under the same `index1`.
 
 The declared order is the column layout of your dataset. To add a dimension, append it to the end of the list. Reordering or removing one changes which column holds which value, and queries over older data then read the wrong column. To retire a dimension, keep its name in place and stop passing it.
 
@@ -88,7 +102,7 @@ The declared order is the column layout of your dataset. To add a dimension, app
 | `blob2` | Service (`service` option, `POWERTOOLS_SERVICE_NAME`, or `"service_undefined"`) |
 | `blob3` | Metric name |
 | `blob4` | Unit, such as `Count` or `Milliseconds` |
-| `blob5` | Request ID (`requestId` option, `x-request-id`, `cf-ray`, or `""`), the same ID the logger writes |
+| `blob5` | Request ID (`requestId` option, `x-request-id`, `cf-ray`, or `""`), cut to 128 characters. It matches the logger's `requestId` when either header is present, when you pass `log.requestId` as `requestId`, or under Hono when `injectLogger` runs before `injectMetrics`. |
 | `blob6` to `blob20` | The metric's declared dimensions, in declared order |
 | `double1` | The value passed to `add()` |
 | `timestamp` | Set by Analytics Engine when the point is written |
@@ -146,16 +160,20 @@ Sources: [limits](https://developers.cloudflare.com/analytics/analytics-engine/l
 `add()` never throws and `flush()` never rejects. When something goes wrong the data point is dropped and the package writes a `console.warn` prefixed `[workers-powertools/metrics]`:
 
 - the backend throws or rejects (the batch is dropped, with the error message);
-- Analytics Engine rejects some points, for example because their blobs are over 16 KB (the other points are still written);
+- `writeDataPoint` throws for some points (`AnalyticsEngineBackend` keeps writing the remaining points, then warns with the number that threw);
 - the binding is undefined, or no backend was passed;
 - the recorder dropped points over the 250 limit;
-- a metric or dimension is not declared.
+- a metric or dimension is not declared;
+- the value is not a finite number (`NaN`, `Infinity`, a `BigInt`, a string, `null`, `undefined` or an object), with one warning per metric;
+- the definitions did not come from `defineMetrics`.
+
+The package sees only whether `writeDataPoint` throws. What Analytics Engine does with a point over its limits, such as blobs over 16 KB, is not something the package can observe: when the call returns without throwing, no warning is written.
 
 `flush()` writes in the background when you pass it to `ctx.waitUntil()`, so it never delays the response.
 
 ## With Hono
 
-`injectMetrics` from [`@workers-powertools/hono`](../hono) creates the recorder for each request as `c.var.metrics`, records `request_duration` and `request_count` with `route`, `method` and `status`, and flushes after the response:
+`injectMetrics` from [`@workers-powertools/hono`](../hono) creates the recorder for each request as `c.var.metrics` and flushes it after the response. With `requestMetrics: true` it also records `request_duration` and `request_count` with `route`, `method` and `status`:
 
 ```typescript
 import { Hono } from "hono";
@@ -243,9 +261,9 @@ Set `maxDataPoints` if the destination caps writes per invocation.
 
 | Export | Description |
 | --- | --- |
-| `defineMetrics(definitions)` | Declares each metric's `unit` and `dimensions`. Returns the definitions, typed for `add()`. Throws on an invalid declaration. |
+| `defineMetrics(definitions)` | Declares each metric's `unit` and `dimensions`. Returns a frozen copy, typed for `add()`, which is the only kind of object `createMetrics` accepts. Throws on an invalid declaration. |
 | `createMetrics(options)` | Returns a recorder for one unit of work. Options: `definitions`, `backend`, `namespace`, `service`, `request`, `requestId`, `env`, `defaultDimensions`. |
-| `metrics.add(name, value, dimensions?)` | Buffers one data point. Never throws. |
+| `metrics.add(name, value, dimensions?)` | Buffers one data point. `value` must be a finite number. Never throws. |
 | `metrics.flush()` | Writes the buffer. Never rejects. Pass it to `ctx.waitUntil()`. |
 | `AnalyticsEngineBackend({ binding })` | Writes to an Analytics Engine dataset. `maxDataPoints` is 250. |
 | `PipelinesBackend({ binding })` | Sends to a Basin Pipelines stream. |

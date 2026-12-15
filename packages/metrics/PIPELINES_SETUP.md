@@ -62,7 +62,7 @@ npx wrangler basin pipelines sinks create metrics_sink \
   --roll-interval 60
 ```
 
-The documentation names the type `basin-catalog` and keeps `r2-data-catalog` valid; Wrangler 4.173.1 accepts only `r2-data-catalog`. Parquet with `zstd` compression is the default. A Basin Catalog sink rolls files every 300 seconds by default, and no more often than every 60. After creation, only a sink's credentials and, through the API, its rolling policy can change.
+`--type r2-data-catalog` writes Apache Iceberg tables to Basin Catalog. Parquet with `zstd` compression is the default. A Basin Catalog sink rolls files every 300 seconds by default, and no more often than every 60. After creation you can change only a sink's credentials and, through the API, its rolling policy; to change anything else, delete the sink and create it again ([manage sinks](https://developers.cloudflare.com/basin-pipelines/sinks/manage-sinks/#limitations)).
 
 ## 5. Create the pipeline
 

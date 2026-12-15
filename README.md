@@ -176,8 +176,9 @@ const app = new Hono<{ Bindings: Env; Variables: LoggerVariables & MetricsVariab
 // One logger per request as c.var.log, emitted once after the handler with
 // route, status and durationMs. POWERTOOLS_LOG_LEVEL in env sets the floor.
 app.use(injectLogger({ service: "my-api" }));
-// One metrics recorder per request as c.var.metrics. Records request_duration
-// and request_count, and flushes to Analytics Engine after the response.
+// One metrics recorder per request as c.var.metrics, flushed to Analytics
+// Engine after the response. Registered after injectLogger, it uses the
+// logger's requestId.
 app.use(
   injectMetrics({
     definitions,
