@@ -1,6 +1,8 @@
 # @workers-powertools/hono
 
-## 1.0.0
+## 1.0.1
+
+The first 1.0 release of this package. Version 1.0.0 on npm is an unrelated build published by mistake in May 2026 and deprecated; do not install it.
 
 ### Major Changes
 
