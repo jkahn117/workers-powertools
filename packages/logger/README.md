@@ -99,6 +99,7 @@ async queue(batch: MessageBatch, env: Env, ctx: ExecutionContext) {
 | `setRoute(route)` | Sets the route template, such as `/items/:id`. |
 | `emit(extra?)` | Merges `extra`, adds `durationMs` and writes the line. Later calls are ignored. |
 | `emitted` | `true` once `emit()` has run. |
+| `requestId` | The request ID the logger worked out when it was created, read-only. Pass it to `createMetrics({ requestId: log.requestId })` so data points carry the same ID. `set({ requestId })` changes the emitted field, not this value. |
 
 The level methods write nothing. The `fields` they take are merged into the event like `set()`. When the event is written:
 
@@ -135,7 +136,7 @@ A value that is not an `Error` is written as `{ name: "Error", message: String(v
 The logger writes these fields first, in this order, and leaves out any that are undefined: `level`, `message`, `timestamp`, `service`, `requestId`, `traceId`, `operation`, `method`, `path`, `route`, `status`, `durationMs`, `cf`, `error`, `requestLogs`. Your own fields follow.
 
 - `timestamp` is the time `createLogger` ran, and `durationMs` is the time from then to `emit()`.
-- `requestId` comes from the `x-request-id` header, then `cf-ray`, then `crypto.randomUUID()`.
+- `requestId` comes from the `requestId` option, the `x-request-id` header, then `cf-ray`, then `crypto.randomUUID()`. `log.requestId` returns the same value, so other per-request tools can reuse a generated ID.
 - `traceId` comes from `ctx.tracing.getActiveSpan().spanContext().traceId`. If any part of that is missing or throws, or the ID is all zeros (an untraced request), the field is left out. See [custom spans](https://developers.cloudflare.com/workers/observability/traces/custom-spans/).
 - `cf` holds only the `request.cf` keys you list in the `cf` option.
 - `set()` and `emit()` can set `service`, `requestId`, `route`, `status` and the other context fields. The logger always computes `level`, `message`, `timestamp`, `durationMs` and `requestLogs`.

@@ -451,6 +451,19 @@ describe("createLogger", () => {
       expect(ids[3]).toBe("manual");
     });
 
+    it("exposes the request ID it will emit as a read-only requestId", () => {
+      const generated = createLogger({ request: request("/") });
+      const fromHeader = createLogger({ request: request("/", { "cf-ray": "ray-2" }) });
+      expect(generated.requestId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(fromHeader.requestId).toBe("ray-2");
+      expect(() => {
+        // @ts-expect-error -- requestId is read-only
+        fromHeader.requestId = "other";
+      }).toThrow(TypeError);
+      generated.emit();
+      expect(onlyEvent()["requestId"]).toBe(generated.requestId);
+    });
+
     it("adds traceId from ctx.tracing when present", () => {
       const ctx: TracingContext = {
         tracing: {
