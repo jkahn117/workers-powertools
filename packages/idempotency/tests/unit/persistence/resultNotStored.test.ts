@@ -144,6 +144,79 @@ describe.each([
     expect(store.read(key)).toMatchObject({ status: "COMPLETED_WITHOUT_RESULT", result: { id: "p-1" } });
   });
 
+  it.each([
+    [
+      "throws",
+      () => {
+        throw new Error("summary failed");
+      },
+    ],
+    ["returns something that cannot be serialised", () => ({ amount: 1n })],
+    ["returns something too large to store", () => ({ body: store.tooLarge })],
+  ])(
+    "stores the completion record without a summary when resultSummary %s",
+    async (_label, resultSummary: () => Record<string, unknown>) => {
+      const handler = vi.fn(async (_event: { id: string }) => store.tooLarge);
+      const idempotentFn = makeIdempotent(handler, { persistenceLayer: store.layer, config, resultSummary });
+
+      await expect(settle(idempotentFn({ id: "big" }))).resolves.toBe(store.tooLarge);
+
+      expect(store.read(key)?.status).toBe("COMPLETED_WITHOUT_RESULT");
+      expect(store.read(key)?.result).toBeUndefined();
+      vi.setSystemTime(10_000_000 + 61_000);
+      const retry = settle(idempotentFn({ id: "big" }));
+      await expect(retry).rejects.toBeInstanceOf(IdempotencyResultNotStoredError);
+      await expect(retry).rejects.toMatchObject({ summary: undefined });
+      expect(handler).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("stores the result when its write fails once and then succeeds", async () => {
+    const updateRecord = vi.spyOn(store.layer, "updateRecord").mockRejectedValueOnce(new Error("storage blip"));
+    const handler = vi.fn(async (_event: { id: string }) => "fits");
+    const idempotentFn = makeIdempotent(handler, { persistenceLayer: store.layer, config });
+
+    await expect(settle(idempotentFn({ id: "big" }))).resolves.toBe("fits");
+
+    expect(store.read(key)).toMatchObject({ status: "COMPLETED", result: "fits" });
+    expect(updateRecord.mock.calls.map(([record]) => record.status)).toEqual(["COMPLETED", "COMPLETED"]);
+    vi.setSystemTime(10_000_000 + 2000);
+    await expect(settle(idempotentFn({ id: "big" }))).resolves.toBe("fits");
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("stores the completion record when the result write fails twice", async () => {
+    const updateRecord = vi
+      .spyOn(store.layer, "updateRecord")
+      .mockRejectedValueOnce(new Error("storage blip"))
+      .mockRejectedValueOnce(new Error("storage blip"));
+    const handler = vi.fn(async (_event: { id: string }) => "fits");
+    const idempotentFn = makeIdempotent(handler, { persistenceLayer: store.layer, config });
+
+    await expect(settle(idempotentFn({ id: "big" }))).resolves.toBe("fits");
+
+    expect(store.read(key)?.status).toBe("COMPLETED_WITHOUT_RESULT");
+    expect(updateRecord.mock.calls.map(([record]) => record.status)).toEqual([
+      "COMPLETED",
+      "COMPLETED",
+      "COMPLETED_WITHOUT_RESULT",
+    ]);
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry the write of a result that cannot be serialised", async () => {
+    const updateRecord = vi.spyOn(store.layer, "updateRecord");
+    const idempotentFn = makeIdempotent(async (_event: { id: string }) => ({ amount: 1n }), {
+      persistenceLayer: store.layer,
+      config,
+    });
+
+    await settle(idempotentFn({ id: "big" }));
+
+    expect(store.read(key)?.status).toBe("COMPLETED_WITHOUT_RESULT");
+    expect(updateRecord.mock.calls.map(([record]) => record.status)).toEqual(["COMPLETED", "COMPLETED_WITHOUT_RESULT"]);
+  });
+
   it("keeps the claim when the completion record cannot be stored either", async () => {
     const updateRecord = vi.spyOn(store.layer, "updateRecord").mockRejectedValue(new Error("storage down"));
     const handler = vi.fn(async (_event: { id: string }) => store.tooLarge);
@@ -151,7 +224,8 @@ describe.each([
 
     await expect(settle(idempotentFn({ id: "big" }))).resolves.toBe(store.tooLarge);
 
-    expect(updateRecord).toHaveBeenCalledTimes(2);
+    // The result write and its retry, then the completion record.
+    expect(updateRecord).toHaveBeenCalledTimes(3);
     expect(store.read(key)?.status).toBe("IN_PROGRESS");
     vi.setSystemTime(10_000_000 + 2000);
     await expect(settle(idempotentFn({ id: "big" }))).rejects.toBeInstanceOf(IdempotencyConflictError);

@@ -384,7 +384,7 @@ describe("makeIdempotent", () => {
       await expect(idempotentFn({ orderId: "order-17" })).rejects.toThrow(IdempotencyConflictError);
       expect(handler).toHaveBeenCalledOnce();
       expect(warn).toHaveBeenCalledOnce();
-      expect(statuses).toEqual(["COMPLETED", "COMPLETED_WITHOUT_RESULT"]);
+      expect(statuses).toEqual(["COMPLETED", "COMPLETED", "COMPLETED_WITHOUT_RESULT"]);
     });
 
     it("stores a completion record without the result when only the result write fails", async () => {

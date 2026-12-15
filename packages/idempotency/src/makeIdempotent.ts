@@ -18,9 +18,11 @@ export function makeIdempotent<TEvent, TResult>(
     persistenceLayer: PersistenceLayer;
     config: IdempotencyConfig;
     /**
-     * Returns a small object to store in place of a result that cannot be stored, because it is too
-     * large for the store or cannot be serialised. Later calls get `IdempotencyResultNotStoredError`
-     * with this object as `summary`. Without it, nothing is stored in the result's place.
+     * Returns a small object to keep when the result cannot be stored, because it is too large for
+     * the store, cannot be serialised, or its write failed twice. It is stored in the record that the
+     * call completed, and later calls get `IdempotencyResultNotStoredError` with it as `summary`.
+     * Without this option, or when it throws or returns something that cannot be stored either, that
+     * record is still written, with no summary.
      */
     resultSummary?: (result: TResult) => Record<string, unknown>;
   },
@@ -62,11 +64,13 @@ export function makeIdempotent<TEvent, TResult>(
     // Claim the key. The layer throws IdempotencyConflictError if another invocation got there first.
     const claimExpiresAt = Date.now() + config.inProgressExpiresAfterSeconds * 1000;
     await persistenceLayer.putRecord({ idempotencyKey, status: "IN_PROGRESS", expiresAt: claimExpiresAt, payloadHash });
+    const warn = (message: string, ...errors: Array<unknown>) =>
+      console.warn(`Idempotency: key "${idempotencyKey}": ${message}`, ...errors);
     // Written when this call outlived its claim and another call took the key over. The layer then
     // leaves the newer record alone.
     const takenOver = (outcome: string) =>
-      console.warn(
-        `Idempotency: the claim on key "${idempotencyKey}" expired and another call took the key over before this one finished, so ${outcome}. Raise inProgressExpiresAfterSeconds above the longest run.`,
+      warn(
+        `claim expired and another call took the key, so ${outcome}. Raise inProgressExpiresAfterSeconds above the longest run.`,
       );
 
     let result: TResult;
@@ -95,33 +99,64 @@ export function makeIdempotent<TEvent, TResult>(
         },
         claimExpiresAt,
       );
-    let stored: boolean;
-    try {
+    // Errors from the result write. The first is the reason the result was not stored.
+    const failures: Array<unknown> = [];
+    let stored: boolean | undefined;
+    // The write is fenced to the claim, so repeating it is safe. A result JSON cannot hold makes
+    // JSON.stringify throw a TypeError on every try, so only other errors get a second try.
+    for (let attempt = 0; attempt < 2 && stored === undefined; attempt++) {
       try {
         stored = await complete("COMPLETED", result);
       } catch (error) {
-        // The result is too large for the store or cannot be serialised, or the store is down. A
-        // record that the call completed, without the result, stops a retry from running the
-        // function again once the claim expires. It is fenced to the claim like the result.
-        stored = await complete("COMPLETED_WITHOUT_RESULT", options.resultSummary?.(result));
-        if (stored) {
-          console.warn(
-            `Idempotency: the result for key "${idempotencyKey}" could not be stored, so only the fact that the call completed was stored. Later calls with this key get IdempotencyResultNotStoredError until it expires.`,
-            error,
-          );
+        failures.push(error);
+        if (error instanceof TypeError) {
+          break;
         }
       }
-    } catch (error) {
-      // Storage is unavailable. The function ran, so its result is returned and the IN_PROGRESS
-      // record is left in place: deleting it would let a retry run the function again straight away.
-      console.warn(
-        `Idempotency: the result for key "${idempotencyKey}" was not stored. Retries get a conflict until the in-progress record expires, then run the function again.`,
-        error,
-      );
-      return result;
+    }
+    if (stored === undefined) {
+      // The result is too large for the store or cannot be serialised, or the store is down. A
+      // record that the call completed, without the result, stops a retry from running the
+      // function again once the claim expires. It is fenced to the claim like the result.
+      let summary: unknown;
+      try {
+        summary = options.resultSummary?.(result);
+      } catch (error) {
+        warn("resultSummary threw; no summary stored.", error);
+      }
+      try {
+        try {
+          stored = await complete("COMPLETED_WITHOUT_RESULT", summary);
+        } catch (error) {
+          // A summary that cannot be stored must not cost the record.
+          if (summary === undefined) {
+            throw error;
+          }
+          stored = await complete("COMPLETED_WITHOUT_RESULT", undefined);
+        }
+      } catch (error) {
+        // Storage is unavailable. The function ran, so its result is returned and the IN_PROGRESS
+        // record is left in place: deleting it would let a retry run the function again straight away.
+        warn("result not stored; retries conflict until the claim expires, then run again.", failures[0], error);
+        return result;
+      }
+      if (stored) {
+        warn(
+          "result not stored, only that the call completed; retries get IdempotencyResultNotStoredError until it expires.",
+          failures[0],
+        );
+      }
     }
     if (!stored) {
-      takenOver("its result was returned but not stored");
+      if (failures.length) {
+        // The failed write may have committed before it threw, which also removes the claim.
+        warn(
+          "result write failed, then the claim was gone: the result may be stored, or another call took the key.",
+          failures[0],
+        );
+      } else {
+        takenOver("its result was returned but not stored");
+      }
     }
 
     return result;

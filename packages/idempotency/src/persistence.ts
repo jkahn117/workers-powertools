@@ -54,10 +54,15 @@ export interface PersistenceLayer {
   putRecord(record: IdempotencyRecord): Promise<void>;
 
   /**
-   * Replace this call's claim with its outcome (the COMPLETED record with the result, or, when that
-   * write throws, a COMPLETED_WITHOUT_RESULT record), but only while the stored record is still that claim: `IN_PROGRESS` with `expiresAt` equal to
-   * `claimExpiresAt`. Returns `false` and changes nothing when the claim has been replaced, which
-   * happens when the call outlived `inProgressExpiresAfterSeconds` and another call took the key.
+   * Replace this call's claim with its outcome, but only while the stored record is still that
+   * claim: `IN_PROGRESS` with `expiresAt` equal to `claimExpiresAt`. Returns `false` and changes
+   * nothing when the claim has been replaced, which happens when the call outlived
+   * `inProgressExpiresAfterSeconds` and another call took the key.
+   *
+   * The outcome is the COMPLETED record with the result. When that write throws, it is called again
+   * with the same record, unless the error is a `TypeError` (a result JSON cannot hold), and then
+   * with a COMPLETED_WITHOUT_RESULT record. A write that took effect before it threw has replaced
+   * the claim, so the condition makes these later calls return `false`.
    */
   updateRecord(record: IdempotencyRecord, claimExpiresAt: number): Promise<boolean>;
 
