@@ -1,97 +1,65 @@
 ---
 name: testing-workers-powertools
-description: Test Workers Powertools library features end-to-end. Use when verifying Logger, wide events, PII redaction, structured errors, sampling, buffer cap, or sample app behavior.
+description: Test Workers Powertools end to end. Use when verifying the logger's wide events, metrics data points or idempotency replays in a running Worker, or when an example Worker must be checked under `cf dev`.
 ---
 
 # Testing Workers Powertools
 
-## Prerequisites
+`pnpm check` already runs every package's unit tests and both examples' tests inside workerd. This skill covers what those do not show: a real Worker answering real requests under `cf dev`. Each package's `README.md` is the spec for what its output should be.
 
-- pnpm installed
-- Node.js 18+
-
-## Devin Secrets Needed
-
-None for local testing. Cloudflare account credentials needed only for deployed testing (idempotency with real KV/D1, metrics with Pipelines).
-
-## Quick Start
+## 1. Run the checks
 
 ```bash
-cd /path/to/workers-powertools
 pnpm install
-pnpm build
+pnpm check            # build, generate the examples' types, format, lint, typecheck, test
+pnpm size             # gzipped size budgets
+pnpm check-exports    # every exports-map path exists in dist
 ```
 
-## Running Tests
+Done when all three exit 0. Record the test counts per package and example from the `pnpm check` output; a later run that reports fewer tests is a regression.
 
-### Unit Tests
-```bash
-pnpm check         # Build, then format check, lint, typecheck and package tests
-pnpm size          # Bundle size budgets
-```
+## 2. Start an example under `cf dev`
 
-### Sample Apps (Wide Events End-to-End)
-
-The sample apps demonstrate wide events in real Workers. Run via `wrangler dev`:
+The examples import the packages through their `dist/`, so `pnpm build` (or step 1) comes first.
 
 ```bash
-# vanilla-worker (port 8787)
-cd examples/vanilla-worker && npx wrangler dev --port 8787
-
-# hono-worker (port 8788)
-cd examples/hono-worker && npx wrangler dev --port 8788
+cd examples/hono-worker   # or examples/vanilla-worker
+./node_modules/.bin/cf dev --port <FREE_PORT> --host 127.0.0.1 > dev.log 2>&1 &
 ```
 
-Then curl and check the wrangler console output:
-```bash
-curl http://localhost:8787/items
-curl http://localhost:8788/items
-```
+Done when `dev.log` shows the local URL. Log lines appear in `dev.log`, never in HTTP responses. When finished, stop the `cf` process you started by its PID; its `vp` and `workerd` children exit with it.
 
-**What to verify in log output:**
-- Single JSON entry per request (not scattered logs)
-- `duration_ms` field present (numeric)
-- `correlation_id` field present (UUID)
-- `service` field matches wrangler.jsonc `POWERTOOLS_SERVICE_NAME`
-- Accumulated fields from `event.set()` calls present (e.g., `method`, `path`, `itemCount`)
-- CF properties present (`colo`, `country`, `asn`, etc.)
+## 3. Send the requests and read each line
 
-**resetContext verification:** Send two sequential requests and confirm:
-- Different `correlation_id` values (fresh UUID per request)
-- No field leak between requests (fields from request 1 absent in request 2)
+| Request | Expected response | Expected line |
+| --- | --- | --- |
+| `POST /items` with `Idempotency-Key: k1`, `x-request-id: r1` and body `{"name":"Widget"}` | 201 | `"message":"Item created"`, `"requestId":"r1"`, `item.id` |
+| The same request again | 201, same body | No `"Item created"`: the stored response was replayed and the handler did not run |
+| `POST /items` with body `{}` | 400 | `"level":"warn"` |
+| `GET /items/does-not-exist` | 404 | `"level":"warn"`, `"route":"/items/:id"` |
+| `POST /items/does-not-exist/archive` (Hono only) | 200 | `"level":"warn"` on a 200 |
+| `GET /boom` (Hono only) | 500 | `"level":"error"` and an `error` object with `name`, `message`, `stack` |
 
-### Testing Logger Features Directly
+Every line must also have:
 
-For features not exercised by sample apps (PII redaction, structured errors, sampling, buffer cap), write a Node.js script that imports from the built dist:
+- exactly one JSON line per request;
+- `requestId` equal to `x-request-id` when sent, else a fresh UUID, different on every request;
+- `route` as the template, `status`, and a numeric `durationMs`;
+- `service` equal to `POWERTOOLS_SERVICE_NAME` in the example's `cloudflare.config.ts`;
+- the handler's fields (`item`, `items`) only on the line of the request that set them, so nothing leaks between requests.
 
-```javascript
-import { Logger } from "/path/to/packages/logger/dist/index.js";
-import { BUILTIN_REDACT_PATTERNS } from "/path/to/packages/logger/dist/redactPatterns.js";
-```
+Done when every row and every rule holds.
 
-Key features to test:
+## What `cf dev` simulates
 
-1. **PII Redaction** — Create Logger with `redact: { enabled: true, patterns: Object.values(BUILTIN_REDACT_PATTERNS) }`. Log strings containing credit cards, emails, IPs, JWTs. Verify output contains `[REDACTED_*]` placeholders. Test nested objects AND string arrays (bug fix dd437c2).
+- **KV** is simulated and persisted under `.cloudflare/state`. Stored idempotency records show in Local Explorer at `<local URL>/cdn-cgi/local/explorer`.
+- **Analytics Engine** accepts `writeDataPoint` and discards the point; there is nothing to query locally. The examples' tests check the written blobs with a spy on `env.METRICS.writeDataPoint`.
+- **Pipelines** accepts `send()` and discards the records.
 
-2. **Structured Errors** — Call `logger.error("msg", { error: new Error("x"), why: "...", fix: "...", link: "..." })`. Verify output contains `error_name`, `error_message`, `stack_trace`, `why`, `fix`, `link`.
+## Features the examples do not exercise
 
-3. **Two-tier Sampling** — Create Logger with `sampleRate: 0`. Call `addContext()` first (sampling decision happens there). Verify `info()` produces no output but `error()` still emits.
+Redaction, `why`/`fix`/`link` on errors, sampling, the level floor, a second `emit()`, undeclared metric dimensions and the 250-point cap are covered by unit tests in `packages/<package>/tests/unit`. To check one of them, add or extend a test there and run it with `pnpm --filter @workers-powertools/<package> test` after `pnpm build`.
 
-4. **Buffer Cap** — Create Logger with `logBufferingEnabled: true, maxBufferSize: N, logLevel: "WARN"`. Log more than N DEBUG entries (below threshold → buffered). Trigger `error()` to flush. Verify only last N buffered entries survive. Note: error emits first, THEN buffer flushes.
+## Deployed testing
 
-5. **Wide Event duration_ms** — Create event, wait >10ms, emit. Verify `duration_ms >= 10`.
-
-6. **Double-emit guard** — Call `emit()` twice on same WideEvent. Verify only 1 JSON log entry produced.
-
-## Known Limitations
-
-- **KV/D1 bindings** are commented out in sample app wrangler.jsonc files. POST /items will fail with 500 (idempotency layer not initialized). This is expected for local testing without Cloudflare account.
-- **Pipelines binding** not configured. Metrics warning logged but app works fine.
-- **tanstack-start-worker** might need additional setup for SSR framework.
-
-## Tips
-
-- Capture wrangler dev console output separately from curl responses — the log entries appear in the wrangler terminal, not in HTTP responses.
-- When testing sampling, always call `addContext()` before logging — sampling decision is made in `addContext()`.
-- Bundle size budget for logger is 6KB gzipped. Run `pnpm size` after any changes.
-- The test script approach (importing dist files directly) is much faster than setting up a full wrangler dev Worker for feature testing.
+Deploying needs a Cloudflare account, so ask the user first. Then `cf auth login`, `pnpm --filter hono-worker deploy` (which provisions the KV namespace), and `cf observability tail --worker hono-worker` to stream the Workers Logs lines while you repeat step 3 against the deployed URL.
