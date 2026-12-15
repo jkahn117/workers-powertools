@@ -14,6 +14,9 @@ import { IdempotencyConflictError } from "./errors";
 import type { PersistenceLayer, IdempotencyRecord } from "./persistence";
 import { malformedRecordError, parseRecord } from "./record";
 
+/** Matches the row only while it is still the claim this call made, identified by its expiry. */
+const CLAIM_HELD = "idempotency_key = ? AND status = 'IN_PROGRESS' AND expires_at = ?";
+
 function toJson(value: unknown): string | null {
   return value === undefined ? null : JSON.stringify(value);
 }
@@ -120,18 +123,30 @@ export class D1PersistenceLayer implements PersistenceLayer {
     }
   }
 
-  async updateRecord(record: IdempotencyRecord): Promise<void> {
-    await this.binding
+  async updateRecord(record: IdempotencyRecord, claimExpiresAt: number): Promise<boolean> {
+    const { meta } = await this.binding
       .prepare(
         `UPDATE ${this.tableName}
          SET status = ?, expires_at = ?, result = ?, payload_hash = ?
-         WHERE idempotency_key = ?`,
+         WHERE ${CLAIM_HELD}`,
       )
-      .bind(record.status, record.expiresAt, toJson(record.result), record.payloadHash ?? null, record.idempotencyKey)
+      .bind(
+        record.status,
+        record.expiresAt,
+        toJson(record.result),
+        record.payloadHash ?? null,
+        record.idempotencyKey,
+        claimExpiresAt,
+      )
       .run();
+    return meta.changes > 0;
   }
 
-  async deleteRecord(idempotencyKey: string): Promise<void> {
-    await this.binding.prepare(`DELETE FROM ${this.tableName} WHERE idempotency_key = ?`).bind(idempotencyKey).run();
+  async deleteRecord(idempotencyKey: string, claimExpiresAt: number): Promise<boolean> {
+    const { meta } = await this.binding
+      .prepare(`DELETE FROM ${this.tableName} WHERE ${CLAIM_HELD}`)
+      .bind(idempotencyKey, claimExpiresAt)
+      .run();
+    return meta.changes > 0;
   }
 }

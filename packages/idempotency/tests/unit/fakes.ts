@@ -17,6 +17,30 @@
  */
 
 import { DatabaseSync } from "node:sqlite";
+import { vi } from "vite-plus/test";
+
+const realSetTimeout = globalThis.setTimeout;
+
+/**
+ * Await a promise while fake timers are on. Hashing uses real async crypto, so a retry's timer may
+ * be scheduled later than a fixed advance; jump to each timer only once one is pending.
+ */
+export async function settle<T>(promise: Promise<T>): Promise<T> {
+  let done = false;
+  promise.then(
+    () => (done = true),
+    () => (done = true),
+  );
+  while (!done) {
+    await new Promise((resolve) => {
+      realSetTimeout(resolve, 0);
+    });
+    if (vi.getTimerCount() > 0) {
+      await vi.advanceTimersToNextTimerAsync();
+    }
+  }
+  return promise;
+}
 
 const KV_CACHE_TTL_MS = 60_000;
 

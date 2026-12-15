@@ -49,31 +49,44 @@ export function makeIdempotent<TEvent, TResult>(
     }
 
     // Claim the key. The layer throws IdempotencyConflictError if another invocation got there first.
-    await persistenceLayer.putRecord({
-      idempotencyKey,
-      status: "IN_PROGRESS",
-      expiresAt: Date.now() + config.inProgressExpiresAfterSeconds * 1000,
-      payloadHash,
-    });
+    const claimExpiresAt = Date.now() + config.inProgressExpiresAfterSeconds * 1000;
+    await persistenceLayer.putRecord({ idempotencyKey, status: "IN_PROGRESS", expiresAt: claimExpiresAt, payloadHash });
+    // Written when this call outlived its claim and another call took the key over. The layer then
+    // leaves the newer record alone.
+    const takenOver = (outcome: string) =>
+      console.warn(
+        `Idempotency: the claim on key "${idempotencyKey}" expired and another call took the key over before this one finished, so ${outcome}. Raise inProgressExpiresAfterSeconds above the longest run.`,
+      );
 
     let result: TResult;
     try {
       result = await fn(event);
     } catch (error) {
-      // Release the key so a retry can run. If the delete fails, the function's error is still the
-      // one to report; the record then expires after inProgressExpiresAfterSeconds.
-      await persistenceLayer.deleteRecord(idempotencyKey).catch(() => undefined);
+      // Release the key so a retry can run.
+      try {
+        if (!(await persistenceLayer.deleteRecord(idempotencyKey, claimExpiresAt))) {
+          takenOver("its claim was not released");
+        }
+      } catch {
+        // The function's error is still the one to report; the claim expires on its own.
+      }
       throw error;
     }
 
     try {
-      await persistenceLayer.updateRecord({
-        idempotencyKey,
-        status: "COMPLETED",
-        expiresAt: Date.now() + config.expiresAfterSeconds * 1000,
-        result,
-        payloadHash,
-      });
+      const stored = await persistenceLayer.updateRecord(
+        {
+          idempotencyKey,
+          status: "COMPLETED",
+          expiresAt: Date.now() + config.expiresAfterSeconds * 1000,
+          result,
+          payloadHash,
+        },
+        claimExpiresAt,
+      );
+      if (!stored) {
+        takenOver("its result was returned but not stored");
+      }
     } catch (error) {
       // The function ran, so its result is returned and the IN_PROGRESS record is left in place:
       // deleting it would let a retry run the function a second time straight away.

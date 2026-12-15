@@ -81,12 +81,45 @@ export class KVPersistenceLayer implements PersistenceLayer {
     await this.write(record);
   }
 
-  async updateRecord(record: IdempotencyRecord): Promise<void> {
+  async updateRecord(record: IdempotencyRecord, claimExpiresAt: number): Promise<boolean> {
+    if (!(await this.holdsClaim(record.idempotencyKey, claimExpiresAt))) {
+      return false;
+    }
     await this.write(record);
+    return true;
   }
 
-  async deleteRecord(idempotencyKey: string): Promise<void> {
+  async deleteRecord(idempotencyKey: string, claimExpiresAt: number): Promise<boolean> {
+    if (!(await this.holdsClaim(idempotencyKey, claimExpiresAt))) {
+      return false;
+    }
     await retryRateLimited(() => this.binding.delete(this.buildKey(idempotencyKey)));
+    return true;
+  }
+
+  /**
+   * Best effort: reads the record and compares it with the claim, but another request can write
+   * between this read and the caller's write, and the read can be stale. A missing record counts
+   * as held, since nothing visible has replaced the claim.
+   */
+  private async holdsClaim(idempotencyKey: string, claimExpiresAt: number): Promise<boolean> {
+    const raw = await this.binding.get(this.buildKey(idempotencyKey));
+    if (raw === null) {
+      return true;
+    }
+    try {
+      const stored: unknown = JSON.parse(raw);
+      return (
+        typeof stored === "object" &&
+        stored !== null &&
+        "status" in stored &&
+        stored.status === "IN_PROGRESS" &&
+        "expiresAt" in stored &&
+        stored.expiresAt === claimExpiresAt
+      );
+    } catch {
+      return false;
+    }
   }
 
   private write(record: IdempotencyRecord): Promise<void> {

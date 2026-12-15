@@ -50,13 +50,18 @@ describe("D1PersistenceLayer", () => {
   it("updateRecord stores the result and payload hash", async () => {
     await layer.putRecord({ idempotencyKey: "k", status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 });
 
-    await layer.updateRecord({
-      idempotencyKey: "k",
-      status: "COMPLETED",
-      expiresAt: Date.now() + 3_600_000,
-      result: { id: 1 },
-      payloadHash: "hash",
-    });
+    const stored = await layer.updateRecord(
+      {
+        idempotencyKey: "k",
+        status: "COMPLETED",
+        expiresAt: Date.now() + 3_600_000,
+        result: { id: 1 },
+        payloadHash: "hash",
+      },
+      Date.now() + 60_000,
+    );
+
+    expect(stored).toBe(true);
 
     await expect(layer.getRecord("k")).resolves.toMatchObject({
       status: "COMPLETED",
@@ -67,10 +72,49 @@ describe("D1PersistenceLayer", () => {
 
   it.each([null, 0, false, ""])("round-trips the result %j", async (result) => {
     await layer.putRecord({ idempotencyKey: "k", status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 });
-    await layer.updateRecord({ idempotencyKey: "k", status: "COMPLETED", expiresAt: Date.now() + 60_000, result });
+    await layer.updateRecord(
+      { idempotencyKey: "k", status: "COMPLETED", expiresAt: Date.now() + 60_000, result },
+      Date.now() + 60_000,
+    );
 
     const record = await layer.getRecord("k");
     expect(record?.result).toBe(result);
+  });
+
+  describe("fenced to the claim", () => {
+    const claim = { idempotencyKey: "k", status: "IN_PROGRESS" as const, expiresAt: 10_060_000 };
+    const outcome = { idempotencyKey: "k", status: "COMPLETED" as const, expiresAt: 13_600_000, result: "A" };
+
+    it.each([
+      ["a newer claim", "IN_PROGRESS", 10_120_000],
+      ["a completed record", "COMPLETED", 10_060_000],
+    ])("updateRecord changes nothing and returns false over %s", async (_label, status, expiresAt) => {
+      insertRow("k", status, expiresAt, '"B"');
+
+      await expect(layer.updateRecord(outcome, claim.expiresAt)).resolves.toBe(false);
+
+      expect(d1.db.prepare("SELECT status, result FROM idempotency_records").all()).toEqual([
+        { status, result: '"B"' },
+      ]);
+    });
+
+    it.each([
+      ["a newer claim", "IN_PROGRESS", 10_120_000],
+      ["a completed record", "COMPLETED", 10_060_000],
+    ])("deleteRecord deletes nothing and returns false over %s", async (_label, status, expiresAt) => {
+      insertRow("k", status, expiresAt, '"B"');
+
+      await expect(layer.deleteRecord("k", claim.expiresAt)).resolves.toBe(false);
+
+      expect(d1.db.prepare("SELECT status FROM idempotency_records").all()).toEqual([{ status }]);
+    });
+
+    it("deleteRecord deletes the claim it made and returns true", async () => {
+      await layer.putRecord(claim);
+
+      await expect(layer.deleteRecord("k", claim.expiresAt)).resolves.toBe(true);
+      expect(d1.db.prepare("SELECT * FROM idempotency_records").all()).toEqual([]);
+    });
   });
 
   it("putRecord throws IdempotencyConflictError when a live record exists", async () => {

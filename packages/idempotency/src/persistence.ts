@@ -48,12 +48,16 @@ export interface PersistenceLayer {
   putRecord(record: IdempotencyRecord): Promise<void>;
 
   /**
-   * Update an existing record (e.g., to set status to COMPLETED with result).
+   * Replace this call's claim with its outcome (the COMPLETED record with the result), but only
+   * while the stored record is still that claim: `IN_PROGRESS` with `expiresAt` equal to
+   * `claimExpiresAt`. Returns `false` and changes nothing when the claim has been replaced, which
+   * happens when the call outlived `inProgressExpiresAfterSeconds` and another call took the key.
    */
-  updateRecord(record: IdempotencyRecord): Promise<void>;
+  updateRecord(record: IdempotencyRecord, claimExpiresAt: number): Promise<boolean>;
 
   /**
-   * Delete an idempotency record (e.g., on execution failure).
+   * Delete this call's claim after the function threw, with the same condition as `updateRecord`.
+   * Returns `false` and deletes nothing when the claim has been replaced.
    */
-  deleteRecord(idempotencyKey: string): Promise<void>;
+  deleteRecord(idempotencyKey: string, claimExpiresAt: number): Promise<boolean>;
 }

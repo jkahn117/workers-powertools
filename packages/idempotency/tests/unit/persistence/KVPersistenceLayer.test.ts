@@ -3,31 +3,8 @@ import { KVPersistenceLayer } from "../../../src/kv";
 import { makeIdempotent, IdempotencyConflictError } from "../../../src/makeIdempotent";
 import { IdempotencyConfig } from "../../../src/config";
 import { hashPayload } from "../../../src/utils";
-import { createFakeKV } from "../fakes";
+import { createFakeKV, settle } from "../fakes";
 import type { FakeKVLocation } from "../fakes";
-
-const realSetTimeout = globalThis.setTimeout;
-
-/**
- * Await a promise while fake timers are on. Hashing uses real async crypto, so a retry's timer may
- * be scheduled later than a fixed advance; jump to each timer only once one is pending.
- */
-async function settle<T>(promise: Promise<T>): Promise<T> {
-  let done = false;
-  promise.then(
-    () => (done = true),
-    () => (done = true),
-  );
-  while (!done) {
-    await new Promise((resolve) => {
-      realSetTimeout(resolve, 0);
-    });
-    if (vi.getTimerCount() > 0) {
-      await vi.advanceTimersToNextTimerAsync();
-    }
-  }
-  return promise;
-}
 
 function layerFor(location: FakeKVLocation, keyPrefix?: string) {
   return new KVPersistenceLayer({ binding: location as unknown as KVNamespace, keyPrefix });
@@ -78,10 +55,11 @@ describe("KVPersistenceLayer", () => {
   });
 
   it("deleteRecord removes the key", async () => {
-    await layer.putRecord({ idempotencyKey: "del-key", status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 });
+    const claimExpiresAt = Date.now() + 60_000;
+    await layer.putRecord({ idempotencyKey: "del-key", status: "IN_PROGRESS", expiresAt: claimExpiresAt });
     vi.advanceTimersByTime(1000);
 
-    await layer.deleteRecord("del-key");
+    await expect(layer.deleteRecord("del-key", claimExpiresAt)).resolves.toBe(true);
 
     expect(kv.central.has("idempotency:del-key")).toBe(false);
   });
@@ -111,23 +89,43 @@ describe("KVPersistenceLayer", () => {
     await expect(layer.getRecord("short")).resolves.toBeUndefined();
   });
 
-  it("updateRecord overwrites an existing record", async () => {
-    await layer.putRecord({ idempotencyKey: "upd", status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 });
+  it("updateRecord replaces the claim it made", async () => {
+    const claimExpiresAt = Date.now() + 60_000;
+    await layer.putRecord({ idempotencyKey: "upd", status: "IN_PROGRESS", expiresAt: claimExpiresAt });
     vi.advanceTimersByTime(1000);
 
-    await layer.updateRecord({
-      idempotencyKey: "upd",
-      status: "COMPLETED",
-      expiresAt: Date.now() + 3_600_000,
-      result: 42,
-      payloadHash: "abc",
-    });
+    const stored = await layer.updateRecord(
+      {
+        idempotencyKey: "upd",
+        status: "COMPLETED",
+        expiresAt: Date.now() + 3_600_000,
+        result: 42,
+        payloadHash: "abc",
+      },
+      claimExpiresAt,
+    );
+
+    expect(stored).toBe(true);
 
     await expect(layer.getRecord("upd")).resolves.toMatchObject({
       status: "COMPLETED",
       result: 42,
       payloadHash: "abc",
     });
+  });
+
+  it("updateRecord and deleteRecord leave a record that replaced the claim alone (best effort)", async () => {
+    const newer = { idempotencyKey: "taken", status: "IN_PROGRESS" as const, expiresAt: Date.now() + 120_000 };
+    await layer.putRecord(newer);
+    vi.advanceTimersByTime(1000);
+    const staleClaim = Date.now() + 60_000;
+
+    await expect(
+      layer.updateRecord({ idempotencyKey: "taken", status: "COMPLETED", expiresAt: Date.now() + 60_000 }, staleClaim),
+    ).resolves.toBe(false);
+    await expect(layer.deleteRecord("taken", staleClaim)).resolves.toBe(false);
+
+    await expect(layer.getRecord("taken")).resolves.toMatchObject(newer);
   });
 
   it("putRecord throws IdempotencyConflictError when a live record is visible", async () => {
@@ -148,12 +146,15 @@ describe("KVPersistenceLayer", () => {
   });
 
   it("retries a write that KV rejects with 429 for writing the same key within a second", async () => {
-    await layer.putRecord({ idempotencyKey: "fast", status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 });
+    const claimExpiresAt = Date.now() + 60_000;
+    await layer.putRecord({ idempotencyKey: "fast", status: "IN_PROGRESS", expiresAt: claimExpiresAt });
 
-    const update = layer.updateRecord({ idempotencyKey: "fast", status: "COMPLETED", expiresAt: Date.now() + 60_000 });
-    await vi.advanceTimersByTimeAsync(1000);
+    const update = layer.updateRecord(
+      { idempotencyKey: "fast", status: "COMPLETED", expiresAt: Date.now() + 60_000 },
+      claimExpiresAt,
+    );
 
-    await expect(update).resolves.toBeUndefined();
+    await expect(settle(update)).resolves.toBe(true);
     await expect(layer.getRecord("fast")).resolves.toMatchObject({ status: "COMPLETED" });
   });
 

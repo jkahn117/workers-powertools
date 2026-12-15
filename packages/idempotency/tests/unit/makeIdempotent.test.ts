@@ -4,6 +4,10 @@ import { IdempotencyConfig } from "../../src/config";
 import { hashPayload } from "../../src/utils";
 import type { PersistenceLayer, IdempotencyRecord } from "../../src/persistence";
 
+function holdsClaim(stored: IdempotencyRecord | undefined, claimExpiresAt: number): boolean {
+  return stored?.status === "IN_PROGRESS" && stored.expiresAt === claimExpiresAt;
+}
+
 /**
  * In-memory persistence layer that keeps the `PersistenceLayer` contract: `getRecord` hides
  * expired records and `putRecord` refuses to replace a live one.
@@ -26,11 +30,19 @@ function makeMemoryLayer(): PersistenceLayer & { store: Map<string, IdempotencyR
       }
       store.set(record.idempotencyKey, structuredClone(record));
     },
-    async updateRecord(record) {
+    async updateRecord(record, claimExpiresAt) {
+      if (!holdsClaim(store.get(record.idempotencyKey), claimExpiresAt)) {
+        return false;
+      }
       store.set(record.idempotencyKey, structuredClone(record));
+      return true;
     },
-    async deleteRecord(key) {
+    async deleteRecord(key, claimExpiresAt) {
+      if (!holdsClaim(store.get(key), claimExpiresAt)) {
+        return false;
+      }
       store.delete(key);
+      return true;
     },
   };
 }
