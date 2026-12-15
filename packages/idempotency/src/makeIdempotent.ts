@@ -31,6 +31,12 @@ export function makeIdempotent<TEvent, TResult>(
     const existing = await persistenceLayer.getRecord(idempotencyKey);
 
     if (existing && existing.expiresAt > Date.now()) {
+      // A claim is a conflict whatever its hash: 0.x claims carry a hash computed without sorted
+      // keys, which could differ for the same payload.
+      if (existing.status === "IN_PROGRESS") {
+        throw new IdempotencyConflictError(idempotencyKey);
+      }
+
       // Records without a hash were written with validation off, or before 1.0: nothing to compare.
       if (payloadHash && existing.payloadHash && existing.payloadHash !== payloadHash) {
         throw new IdempotencyPayloadMismatchError(idempotencyKey);
@@ -41,10 +47,6 @@ export function makeIdempotent<TEvent, TResult>(
         // TResult cannot be checked at runtime.
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         return existing.result as TResult;
-      }
-
-      if (existing.status === "IN_PROGRESS") {
-        throw new IdempotencyConflictError(idempotencyKey);
       }
     }
 

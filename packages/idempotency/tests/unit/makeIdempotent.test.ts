@@ -200,7 +200,7 @@ describe("makeIdempotent", () => {
       expect(handler).toHaveBeenCalledOnce();
     });
 
-    it("rejects a different payload while the first call is still in progress", async () => {
+    it("answers a different payload with a conflict while the first call is still in progress", async () => {
       let resolve!: () => void;
       const idempotentFn = makeIdempotent(
         () =>
@@ -213,12 +213,29 @@ describe("makeIdempotent", () => {
       const first = idempotentFn({ orderId: "order-8", amount: 1 });
       await vi.waitFor(() => expect(persistence.store.size).toBe(1));
 
-      await expect(idempotentFn({ orderId: "order-8", amount: 2 })).rejects.toBeInstanceOf(
-        IdempotencyPayloadMismatchError,
-      );
+      // Retrying later gets the mismatch, once the first call has completed.
+      await expect(idempotentFn({ orderId: "order-8", amount: 2 })).rejects.toBeInstanceOf(IdempotencyConflictError);
 
       resolve();
       await first;
+      await expect(idempotentFn({ orderId: "order-8", amount: 2 })).rejects.toBeInstanceOf(
+        IdempotencyPayloadMismatchError,
+      );
+    });
+
+    it("answers an IN_PROGRESS record from 0.x, hashed without sorted keys, with a conflict", async () => {
+      const key = await hashPayload("order-19");
+      persistence.store.set(key, {
+        idempotencyKey: key,
+        status: "IN_PROGRESS",
+        expiresAt: Date.now() + 60_000,
+        payloadHash: await hashPayload(JSON.stringify({ orderId: "order-19", amount: 1, meta: { b: 2, a: 1 } })),
+      });
+      const idempotentFn = makeIdempotent(async () => "ok", { persistenceLayer: persistence, config: validating });
+
+      await expect(idempotentFn({ orderId: "order-19", amount: 1, meta: { b: 2, a: 1 } })).rejects.toBeInstanceOf(
+        IdempotencyConflictError,
+      );
     });
 
     it("accepts the same payload with keys in a different order", async () => {
