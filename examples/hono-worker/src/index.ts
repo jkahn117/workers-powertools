@@ -52,7 +52,6 @@ const metrics = new Metrics();
 // Lazily initialised on first request — env bindings unavailable at module scope.
 let persistenceLayer: KVPersistenceLayer | undefined;
 
-
 /**
  * ItemService encapsulates the business logic for the items resource.
  *
