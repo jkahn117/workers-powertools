@@ -15,7 +15,6 @@
     "@workers-powertools/idempotency": "workspace:*",
     "@workers-powertools/logger": "workspace:*",
     "@workers-powertools/metrics": "workspace:*",
-    "@workers-powertools/tracer": "workspace:*",
     "hono": "catalog:"
   },
   "devDependencies": {

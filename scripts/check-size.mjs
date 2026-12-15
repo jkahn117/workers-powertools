@@ -19,11 +19,6 @@ const SIZE_BUDGETS = [
     budgetBytes: 4 * 1024,
   },
   {
-    packageName: "@workers-powertools/tracer",
-    filePath: "packages/tracer/dist/index.js",
-    budgetBytes: 5 * 1024,
-  },
-  {
     packageName: "@workers-powertools/idempotency",
     filePath: "packages/idempotency/dist/index.js",
     budgetBytes: 6 * 1024,
@@ -31,21 +26,6 @@ const SIZE_BUDGETS = [
   {
     packageName: "@workers-powertools/hono",
     filePath: "packages/hono/dist/index.js",
-    budgetBytes: 4 * 1024,
-  },
-  {
-    packageName: "@workers-powertools/agents",
-    filePath: "packages/agents/dist/index.js",
-    budgetBytes: 2 * 1024,
-  },
-  {
-    packageName: "@workers-powertools/tanstack-start",
-    filePath: "packages/tanstack-start/dist/index.js",
-    budgetBytes: 4 * 1024,
-  },
-  {
-    packageName: "@workers-powertools/astro",
-    filePath: "packages/astro/dist/index.js",
     budgetBytes: 4 * 1024,
   },
 ];

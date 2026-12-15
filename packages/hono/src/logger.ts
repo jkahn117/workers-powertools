@@ -1,74 +1,108 @@
 import { createMiddleware } from "hono/factory";
-import type { Logger, WideEvent } from "@workers-powertools/logger";
+import { createLogger } from "@workers-powertools/logger";
+import type {
+  CreateLoggerOptions,
+  ErrorDetails,
+  Logger,
+} from "@workers-powertools/logger";
+import { executionContextOf, handlerRoutePath, traceRoutes } from "./context";
 
-export interface InjectLoggerOptions {
-  /**
-   * When true, the middleware creates a request-scoped wide event
-   * and stores it on `c.set("wideEvent")`. The event is auto-emitted
-   * with `duration_ms` after the handler completes.
-   *
-   * Pass a string to customise the wide event's summary message,
-   * or a function `(c) => string` for dynamic messages. Defaults
-   * to `"<METHOD> <routePath>"`.
-   */
-  wideEvent?: boolean | string | ((request: Request, routePath: string) => string);
-}
+/**
+ * Options for `injectLogger`: the `createLogger` options except `request`,
+ * `env` and `ctx`, which come from the Hono context.
+ */
+export type InjectLoggerOptions = Omit<CreateLoggerOptions, "request" | "env" | "ctx">;
 
-/** Hono variable types added when wide events are enabled. */
-export interface WideEventVariables {
-  wideEvent: WideEvent;
+/** Hono variables set by `injectLogger`. */
+export interface LoggerVariables {
+  log: Logger;
 }
 
 /**
- * Hono middleware that injects logger context for each request.
+ * Hono middleware that creates one wide-event logger per request, stores it
+ * as `c.var.log`, and emits it once after the handler.
  *
- * Calls `logger.addContext` with the raw request and execution
- * context, then clears temporary keys once the handler completes.
+ * Before emitting it sets `route` to the template of the route whose
+ * handler answered, `status` to the response status, and records `c.error`
+ * as an error unless the handler already recorded that same error with
+ * `log.error()`. If the handler already called `c.var.log.emit()`, nothing
+ * more is written.
  *
- * When `wideEvent` is enabled, creates a request-scoped wide event
- * accessible via `c.get("wideEvent")` and auto-emits it after the
- * handler. This replaces scattered log calls with a single
- * information-dense log entry per request.
- *
- * @param logger - A configured Logger instance.
- * @param options - Optional settings including wide event support.
+ * @example
+ * ```ts
+ * const app = new Hono<{ Variables: LoggerVariables }>();
+ * app.use(injectLogger({ service: "checkout-api" }));
+ * app.get("/items/:id", (c) => {
+ *   c.var.log.set({ item: { id: c.req.param("id") } });
+ *   return c.json({ ok: true });
+ * });
+ * ```
  */
-export function injectLogger(
-  logger: Logger,
-  options?: InjectLoggerOptions,
-) {
-  return createMiddleware(async (c, next) => {
-    logger.resetContext();
-    logger.addContext(
-      c.req.raw,
-      c.executionCtx as unknown as ExecutionContext,
-      c.env as unknown as Record<string, unknown>,
-    );
+export function injectLogger(options: InjectLoggerOptions = {}) {
+  return createMiddleware<{ Variables: LoggerVariables }>(async (c, next) => {
+    const log = createLogger({
+      ...options,
+      request: c.req.raw,
+      env: c.env as object | undefined,
+      ctx: executionContextOf(c),
+    });
 
-    let event: WideEvent | undefined;
+    // Remember the error details the handler last recorded, so an error it
+    // records and then rethrows is not recorded a second time.
+    let recorded: ErrorDetails | undefined;
+    const recordError = log.error;
+    log.error = (message, details) => {
+      const { error, why, fix, link } = details ?? {};
+      if (error !== undefined || why || fix || link) {
+        recorded = { error, why, fix, link };
+      }
+      recordError(message, details);
+    };
+    c.set("log", log);
 
-    if (options?.wideEvent) {
-      const routePath = c.req.routePath;
-      const message =
-        typeof options.wideEvent === "function"
-          ? options.wideEvent(c.req.raw, routePath)
-          : typeof options.wideEvent === "string"
-            ? options.wideEvent
-            : `${c.req.method} ${routePath}`;
+    // Records an error that reached the middleware. The handler's own record
+    // wins for the same error (Hono wraps a thrown non-Error, so its cause is
+    // compared too). A different error wins but keeps the handler's why, fix
+    // and link.
+    const recordThrown = (error: unknown): void => {
+      const handled = recorded?.error;
+      const same =
+        handled !== undefined &&
+        (error === handled ||
+          (!(handled instanceof Error) &&
+            (error as Error | undefined)?.cause === handled));
+      if (!log.emitted && !same) {
+        log.error(error instanceof Error ? error.message || error.name : String(error), {
+          ...recorded,
+          error,
+        });
+      }
+    };
 
-      event = logger.createEvent(message);
-      c.set("wideEvent", event);
-    }
-
+    traceRoutes(c);
+    let threw = false;
     try {
       await next();
-
-      if (event && !event.isEmitted) {
-        event.set({ status: c.res.status });
-        event.emit();
-      }
+    } catch (error) {
+      // Hono routes handler errors to onError, so this only runs when onError itself throws.
+      threw = true;
+      recordThrown(error);
+      throw error;
     } finally {
-      logger.clearTemporaryKeys();
+      if (!log.emitted) {
+        const route = handlerRoutePath(c);
+        if (route) {
+          log.setRoute(route);
+        }
+        // After a throw, c.res is Hono's placeholder 200, so status is left out.
+        if (!threw) {
+          log.set({ status: c.res.status });
+          if (c.error) {
+            recordThrown(c.error);
+          }
+        }
+        log.emit();
+      }
     }
   });
 }

@@ -3,18 +3,20 @@
  *
  * The same Items API as vanilla-worker, built with Hono.
  * Compare the DX: Hono middleware handles cross-cutting concerns while
- * wide events accumulate per-request context into a single log entry.
+ * a request-scoped logger accumulates context into one log line per request.
  *
- *   GET  /items        — list all items
- *   POST /items        — create an item (idempotent via Idempotency-Key header)
- *   GET  /items/:id    — get a single item
+ *   GET  /items              — list all items
+ *   POST /items              — create an item (idempotent via Idempotency-Key header)
+ *   GET  /items/:id          — get a single item
+ *   POST /items/:id/archive  — archive an item; warns on HTTP 200 when it does not exist
+ *   GET  /boom               — throws, to show the error event
  *
  * ─── POWERTOOLS INTEGRATION ──────────────────────────────────────────────────
  *
- * Logger  — injectLogger middleware calls addContext on every request.
- *           Env vars (POWERTOOLS_SERVICE_NAME etc.) applied automatically.
- *           wideEvent: true creates a request-scoped WideEvent accessible via
- *           c.get("wideEvent") that auto-emits after the handler completes.
+ * Logger  — injectLogger creates one logger per request as c.var.log and
+ *           emits one JSON line after the handler, with route, status and
+ *           durationMs. POWERTOOLS_SERVICE_NAME and POWERTOOLS_LOG_LEVEL are
+ *           read from env.
  *
  * Metrics — injectMetrics resolves PipelinesBackend from env.METRICS_PIPELINE
  *           and flushes after every response.
@@ -26,14 +28,13 @@
 
 import { Hono } from "hono";
 
-import { Logger } from "@workers-powertools/logger";
 import { Metrics, MetricUnit } from "@workers-powertools/metrics";
 import { PipelinesBackend } from "@workers-powertools/metrics/pipelines";
 import type { PipelineBinding } from "@workers-powertools/metrics/pipelines";
 import { injectIdempotency } from "@workers-powertools/hono/idempotency";
 import { injectLogger } from "@workers-powertools/hono/logger";
 import { injectMetrics } from "@workers-powertools/hono/metrics";
-import type { WideEventVariables } from "@workers-powertools/hono/logger";
+import type { LoggerVariables } from "@workers-powertools/hono/logger";
 import { IdempotencyConfig } from "@workers-powertools/idempotency";
 import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
@@ -46,8 +47,7 @@ export interface Env {
 
 type Item = { id: string; name: string; createdAt: string };
 
-// serviceName / logLevel / namespace resolved from env vars at runtime.
-const logger = new Logger();
+// namespace resolved from env vars at runtime.
 const metrics = new Metrics();
 
 // Lazily initialised on first request — env bindings unavailable at module scope.
@@ -62,7 +62,7 @@ const idempotencyConfig = new IdempotencyConfig({
  * ItemService encapsulates the business logic for the items resource.
  *
  * Methods are plain async functions — timing and context are captured
- * by the wide event on the outer handler instead of per-method spans.
+ * by the request's wide event instead of per-method spans.
  */
 class ItemService {
   // In-memory store — replace with KV or D1 in production.
@@ -90,13 +90,12 @@ class ItemService {
 
 const service = new ItemService();
 
-const app = new Hono<{ Bindings: Env; Variables: WideEventVariables }>();
+const app = new Hono<{ Bindings: Env; Variables: LoggerVariables }>();
 
 // ── Global middleware ────────────────────────────────────────────────────────
-// Ordered: logger first (correlation ID + wide event available to all downstream),
-// then metrics (records duration after handler complete).
-// wideEvent: true creates a request-scoped event that auto-emits on response.
-app.use(injectLogger(logger, { wideEvent: true }));
+// Ordered: logger first (c.var.log available to everything downstream),
+// then metrics (records duration after the handler completes).
+app.use(injectLogger());
 app.use(
   injectMetrics(metrics, {
     backendFactory: (env) =>
@@ -109,7 +108,7 @@ app.use(
 // GET /items
 app.get("/items", async (c) => {
   const items = await service.list();
-  c.get("wideEvent").set({ itemCount: items.length });
+  c.var.log.set({ items: { count: items.length } });
   return c.json(items);
 });
 
@@ -123,23 +122,44 @@ app.post(
   async (c) => {
     const body = await c.req.json<{ name?: string }>();
     if (!body.name) {
+      c.var.log.warn("Item not created: missing name");
       return c.json({ error: "Missing required field: name" }, 400);
     }
     const item = await service.create(body.name);
-    c.get("wideEvent").set({ itemId: item.id, action: "create" });
+    c.var.log.set({ item: { id: item.id } });
+    c.var.log.info("Item created");
     return c.json(item, 201);
   },
 );
 
 // GET /items/:id
 app.get("/items/:id", async (c) => {
-  const item = await service.getById(c.req.param("id"));
+  const id = c.req.param("id");
+  c.var.log.set({ item: { id } });
+  const item = await service.getById(id);
   if (!item) {
-    c.get("wideEvent").set({ itemId: c.req.param("id"), found: false });
+    c.var.log.warn("Item not found");
     return c.json({ error: "Not Found" }, 404);
   }
-  c.get("wideEvent").set({ itemId: item.id, found: true });
   return c.json(item);
+});
+
+// POST /items/:id/archive — a business outcome that warrants WARN on HTTP 200.
+// The request succeeded, but nothing was archived.
+app.post("/items/:id/archive", async (c) => {
+  const id = c.req.param("id");
+  c.var.log.set({ item: { id } });
+  if (!(await service.getById(id))) {
+    c.var.log.warn("Item not archived: not found");
+    return c.json({ archived: false });
+  }
+  c.var.log.info("Item archived");
+  return c.json({ archived: true });
+});
+
+// GET /boom — throws, so injectLogger records the error from c.error.
+app.get("/boom", () => {
+  throw new Error("Simulated failure");
 });
 
 export default app;

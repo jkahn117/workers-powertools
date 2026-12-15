@@ -1,7 +1,7 @@
 {
   "name": "@workers-powertools/hono",
   "version": "0.4.0",
-  "description": "Hono middleware adapters for Workers Powertools (logger, metrics, tracer, idempotency)",
+  "description": "Hono middleware adapters for Workers Powertools (logger, metrics, idempotency)",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -18,10 +18,6 @@
     "./metrics": {
       "types": "./dist/metrics.d.ts",
       "import": "./dist/metrics.js"
-    },
-    "./tracer": {
-      "types": "./dist/tracer.d.ts",
-      "import": "./dist/tracer.js"
     },
     "./idempotency": {
       "types": "./dist/idempotency.d.ts",
@@ -40,20 +36,16 @@
     "lint": "eslint src/"
   },
   "peerDependencies": {
-    "@workers-powertools/commons": ">=0.2.0",
     "@workers-powertools/idempotency": ">=0.2.0",
-    "@workers-powertools/logger": ">=0.2.0",
+    "@workers-powertools/logger": "^1.0.0",
     "@workers-powertools/metrics": ">=0.4.0",
-    "@workers-powertools/tracer": ">=0.2.0",
-    "hono": "^4.12.16"
+    "hono": "^4.10.0 || ^5.0.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
-    "@workers-powertools/commons": "workspace:*",
     "@workers-powertools/idempotency": "workspace:*",
     "@workers-powertools/logger": "workspace:*",
     "@workers-powertools/metrics": "workspace:*",
-    "@workers-powertools/tracer": "workspace:*",
     "hono": "catalog:"
   }
 }

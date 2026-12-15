@@ -2,14 +2,14 @@
 
 Shared types, utilities, and base classes used by all Workers Powertools packages.
 
-This package is an internal dependency — you typically don't install it directly. It's consumed by the core packages (`logger`, `metrics`, `tracer`, `idempotency`) and framework adapters (`hono`).
+This package is an internal dependency — you typically don't install it directly. `@workers-powertools/metrics` and `@workers-powertools/idempotency` depend on it. The logger does not: it has no runtime dependencies.
 
 ## What's included
 
 - **`PowertoolsBase`** — Abstract base class providing `serviceName`, `devMode`, and `resolveConfig()` for environment variable fallback chains.
 - **`extractCorrelationId()`** — Extracts a correlation ID from request headers (`x-request-id`, `x-correlation-id`, `cf-ray`) with auto-generation fallback via `crypto.randomUUID()`.
 - **`extractCfProperties()`** — Extracts Cloudflare-specific properties (`colo`, `country`, `asn`, `city`, `region`, `timezone`, `httpProtocol`, `tlsVersion`) from the `request.cf` object.
-- **`captureFetch()`** — Makes a fetch call with automatic correlation ID and custom header propagation. Replaces `Tracer.captureFetch()` for outbound correlation.
+- **`captureFetch()`** — Makes a fetch call with automatic correlation ID and custom header propagation.
 - **`generateId()`** — Generates a random UUID using the Web Crypto API.
 
 ## Types

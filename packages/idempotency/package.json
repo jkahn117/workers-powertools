@@ -31,9 +31,6 @@
     "test": "vitest run",
     "lint": "eslint src/"
   },
-  "dependencies": {
-    "@workers-powertools/commons": "workspace:*"
-  },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:"
   }

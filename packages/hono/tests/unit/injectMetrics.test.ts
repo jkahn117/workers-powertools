@@ -138,4 +138,64 @@ describe("injectMetrics (Hono middleware)", () => {
     const internalBackend = (metrics as unknown as { backend: unknown }).backend;
     expect(internalBackend).toBeDefined();
   });
+
+  it("works under app.request() with no ExecutionContext, awaiting the flush", async () => {
+    const written: { name: string; dimensions: Record<string, string> }[] = [];
+    const backend = {
+      async write(entries: { name: string; dimensions: Record<string, string> }[]) {
+        written.push(...entries);
+      },
+      writeSync() {},
+    };
+    const metrics = new Metrics({
+      namespace: "test",
+      serviceName: "api",
+      backend: backend as unknown as PipelinesBackend,
+    });
+
+    const app = new Hono();
+    app.use(injectMetrics(metrics));
+    app.get("/items/:id", (c) => c.json({ ok: true }));
+
+    const response = await app.request("/items/1");
+    await app.request("/nope");
+
+    expect(response.status).toBe(200);
+    const routes = written
+      .filter((entry) => entry.name === "request_count")
+      .map((entry) => [entry.dimensions["route"], entry.dimensions["status"]]);
+    // Unmatched requests report the global middleware's wildcard, not the raw path.
+    expect(routes).toEqual([
+      ["/items/:id", "200"],
+      ["/*", "404"],
+    ]);
+  });
+
+  it("reports the route whose handler answered, as injectLogger does", async () => {
+    const written: { name: string; dimensions: Record<string, string> }[] = [];
+    const backend = {
+      async write(entries: typeof written) {
+        written.push(...entries);
+      },
+      writeSync() {},
+    };
+    const metrics = new Metrics({
+      namespace: "test",
+      serviceName: "api",
+      backend: backend as unknown as PipelinesBackend,
+    });
+
+    const app = new Hono();
+    app.use(injectMetrics(metrics));
+    app.get("/items/:id", (c) => c.json({ ok: true }));
+    app.get("*", (c) => c.text("fallback"));
+
+    await app.request("/items/1");
+    await app.request("/elsewhere");
+
+    const routes = written
+      .filter((entry) => entry.name === "request_count")
+      .map((entry) => entry.dimensions["route"]);
+    expect(routes).toEqual(["/items/:id", "/*"]);
+  });
 });

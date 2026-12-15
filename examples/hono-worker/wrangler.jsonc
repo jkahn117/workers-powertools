@@ -23,7 +23,7 @@
   },
 
   // Powertools env vars — consumed automatically by the Hono middleware.
-  // injectLogger/injectTracer read POWERTOOLS_SERVICE_NAME and POWERTOOLS_LOG_LEVEL.
+  // injectLogger reads POWERTOOLS_SERVICE_NAME and POWERTOOLS_LOG_LEVEL.
   // injectMetrics reads POWERTOOLS_METRICS_NAMESPACE.
   "vars": {
     "POWERTOOLS_SERVICE_NAME": "hono-worker",

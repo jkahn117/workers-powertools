@@ -1,18 +1,18 @@
 /**
  * @workers-powertools/logger
  *
- * Structured logging with Workers context enrichment,
- * correlation IDs, log levels, debug sampling, and wide events.
+ * Request-scoped wide-event logger for Cloudflare Workers. One logger per
+ * unit of work, one JSON line out, no module-scope state.
  */
 
-export { Logger } from "./logger";
-export { WideEvent } from "./wideEvent";
+export { createLogger } from "./logger";
 export type {
-  LoggerConfig,
+  CreateLoggerOptions,
+  ErrorDetails,
+  Fields,
+  Logger,
   LogLevel,
-  LogEntry,
-  RpcContext,
-  RpcContextHandle,
-  StructuredErrorInfo,
+  LogLevelFloor,
+  LogRecord,
+  TracingContext,
 } from "./types";
-export type { RedactConfig } from "./redact";
