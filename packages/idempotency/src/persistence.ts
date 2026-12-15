@@ -34,8 +34,9 @@ export interface IdempotencyRecord {
 export interface PersistenceLayer {
   /**
    * Get an existing idempotency record by key.
-   * Returns undefined if no record exists or the record has expired
-   * (`expiresAt` at or before now). Should throw if a live record is malformed.
+   * Returns undefined if no record exists or the record has expired (`expiresAt` at or before
+   * now). Must throw `IdempotencyMalformedRecordError`, not return undefined, for a live record it
+   * cannot read: that record may stand for work that already ran.
    */
   getRecord(idempotencyKey: string): Promise<IdempotencyRecord | undefined>;
 

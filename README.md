@@ -10,7 +10,7 @@ A developer toolkit for observability and reliability best practices for Cloudfl
 | --- | --- | --- |
 | [`@workers-powertools/logger`](./packages/logger) | Request-scoped wide-event logger: one JSON line per request with route, status, duration and the handler's outcome | `npm i @workers-powertools/logger` |
 | [`@workers-powertools/metrics`](./packages/metrics) | Named business metrics via Cloudflare Pipelines with per-call dimensions, correlation IDs, and non-blocking flush | `npm i @workers-powertools/metrics` |
-| [`@workers-powertools/idempotency`](./packages/idempotency) | Exactly-once execution with pluggable persistence (KV, D1) for webhooks, queue consumers, and payment flows | `npm i @workers-powertools/idempotency` |
+| [`@workers-powertools/idempotency`](./packages/idempotency) | Duplicate-safe execution for webhooks, queue consumers, and payment flows: at most one stored result per key, with an atomic claim on D1 and a best-effort one on KV | `npm i @workers-powertools/idempotency` |
 | [`@workers-powertools/commons`](./packages/commons) | Shared types and helpers used by the metrics package | `npm i @workers-powertools/commons` |
 
 ### Framework Adapters
@@ -180,11 +180,11 @@ export class SlideBuilder extends DurableObject {
 
 ```typescript
 import { makeIdempotent, IdempotencyConfig } from "@workers-powertools/idempotency";
-import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
+import { D1PersistenceLayer } from "@workers-powertools/idempotency/d1";
 
-// KVPersistenceLayer is initialised lazily — env bindings are only
-// available inside the fetch handler, not at module scope.
-let persistenceLayer: KVPersistenceLayer | undefined;
+// D1, not KV, for payments: its claim is atomic. The layer is initialised
+// lazily — env bindings are only available inside the fetch handler.
+let persistenceLayer: D1PersistenceLayer | undefined;
 
 const config = new IdempotencyConfig({
   eventKeyPath: "orderId",
@@ -208,7 +208,7 @@ const processPayment = makeIdempotent(
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     // Initialise once per isolate on first request.
-    persistenceLayer ??= new KVPersistenceLayer({ binding: env.IDEMPOTENCY_KV });
+    persistenceLayer ??= new D1PersistenceLayer({ binding: env.DB });
 
     const event = (await request.json()) as { orderId: string; amount: number };
     const result = await processPayment(event);
@@ -552,7 +552,7 @@ workers-powertools/
 │   ├── commons/           # Shared types, correlation ID, CF properties
 │   ├── logger/            # Request-scoped wide-event logger
 │   ├── metrics/           # Analytics Engine metrics
-│   ├── idempotency/       # Exactly-once execution
+│   ├── idempotency/       # Duplicate-safe execution, one stored result per key
 │   └── hono/              # Hono middleware adapters (logger, metrics, idempotency)
 ├── examples/
 │   ├── vanilla-worker/    # Plain Workers example (no framework)

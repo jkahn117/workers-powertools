@@ -107,9 +107,10 @@ interface StoredResponse {
  * A response with a status below 400 is stored and replayed for later requests with the same key.
  * A response of 400 or above, or a thrown error, is not stored, so a retry runs the handler again.
  * A duplicate that arrives while the first request is running gets 409; a key reused with a
- * different method, path, query or body gets 422 when payload validation is on.
+ * different method, path, query or body gets 422 when payload validation is on (the default); a
+ * stored record that cannot be read gets 500 without running the handler.
  *
- * @param options - Idempotency configuration, persistence layer, and optional header name.
+ * @param options - Persistence layer, lifetimes, payload validation and optional header name.
  */
 export function injectIdempotency(options: InjectIdempotencyOptions) {
   const { headerName = "idempotency-key" } = options;
