@@ -88,29 +88,43 @@ These lines come from the [hono-worker example](../../examples/hono-worker) unde
 
 Hono's default `onError` also prints the thrown error with `console.error`. Set your own `app.onError` if you want only the event line.
 
-### `injectMetrics(metrics, options?)`
+### `injectMetrics(options)`
 
-Records `request_duration` and `request_count` metrics with `route`, `method`, and `status` dimensions, then flushes via `ctx.waitUntil()`. Without an `ExecutionContext`, as under `app.request()` in tests, it awaits the flush instead.
+Creates one [metrics recorder](../metrics) per request, stores it as `c.var.metrics`, records `request_duration` (milliseconds) and `request_count` with `route`, `method` and `status` after the handler, then flushes through `ctx.waitUntil()`. Without an `ExecutionContext`, as under `app.request()` in tests, it awaits the flush instead.
 
 `route` is resolved as in `injectLogger`: the template of the route whose handler answered. When no handler route answered, it is the constant `/*`, never the raw path, so the dimension stays low-cardinality.
 
+Options are the [`createMetrics` options](../metrics#api) except `request`, `requestId` and `env`, which come from the Hono context, plus:
+
+- `definitions`: your `defineMetrics` result. `request_duration` and `request_count` are reserved; declaring either throws when the middleware is created.
+- `backend`: a function that builds the backend from `c.env` on each request.
+
+`requestId` comes from `x-request-id`, then `cf-ray`, as in the logger. A backend that fails, or a `backend` function that throws, logs a warning and never changes the response.
+
 ```typescript
-import { injectMetrics } from "@workers-powertools/hono";
-import { PipelinesBackend, type PipelineBinding } from "@workers-powertools/metrics";
+import { Hono } from "hono";
+import { injectMetrics, type MetricsVariables } from "@workers-powertools/hono";
+import { AnalyticsEngineBackend, defineMetrics, MetricUnit } from "@workers-powertools/metrics";
 
-// Default — uses env.METRICS_PIPELINE automatically
-app.use(injectMetrics(metrics));
+const definitions = defineMetrics({
+  itemCreated: { unit: MetricUnit.Count, dimensions: ["source"] },
+});
 
-// Custom binding name
+const app = new Hono<{ Bindings: Env; Variables: MetricsVariables<typeof definitions> }>();
 app.use(
-  injectMetrics(metrics, {
-    backendFactory: (env) =>
-      new PipelinesBackend({ binding: env.MY_PIPELINE as PipelineBinding }),
+  injectMetrics({
+    definitions,
+    backend: (env: Env) => new AnalyticsEngineBackend({ binding: env.METRICS }),
   }),
 );
+
+app.post("/items", (c) => {
+  c.var.metrics.add("itemCreated", 1, { source: "api" });
+  return c.json({ ok: true }, 201);
+});
 ```
 
-The backend is only created once per binding reference — `setBackend()` is idempotent when the underlying binding hasn't changed.
+In Analytics Engine, `request_duration` and `request_count` write `route` to `blob6`, `method` to `blob7` and `status` to `blob8`.
 
 ### `injectIdempotency(options)`
 
@@ -138,19 +152,20 @@ app.post(
 
 ```typescript
 import { Hono } from "hono";
-import { Metrics } from "@workers-powertools/metrics";
-import { PipelinesBackend } from "@workers-powertools/metrics/pipelines";
-import type { PipelineBinding } from "@workers-powertools/metrics/pipelines";
+import { AnalyticsEngineBackend, defineMetrics, MetricUnit } from "@workers-powertools/metrics";
 import {
   injectLogger,
   injectMetrics,
   injectIdempotency,
   type LoggerVariables,
+  type MetricsVariables,
 } from "@workers-powertools/hono";
 import { IdempotencyConfig } from "@workers-powertools/idempotency";
 import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
-const metrics = new Metrics();
+const definitions = defineMetrics({
+  orderCreated: { unit: MetricUnit.Count, dimensions: ["source"] },
+});
 
 let persistenceLayer: KVPersistenceLayer | undefined;
 const idempotencyConfig = new IdempotencyConfig({
@@ -158,13 +173,13 @@ const idempotencyConfig = new IdempotencyConfig({
   expiresAfterSeconds: 3600,
 });
 
-const app = new Hono<{ Bindings: Env; Variables: LoggerVariables }>();
+const app = new Hono<{ Bindings: Env; Variables: LoggerVariables & MetricsVariables<typeof definitions> }>();
 
 app.use(injectLogger());
 app.use(
-  injectMetrics(metrics, {
-    backendFactory: (env) =>
-      new PipelinesBackend({ binding: env.METRICS_PIPELINE as PipelineBinding }),
+  injectMetrics({
+    definitions,
+    backend: (env: Env) => new AnalyticsEngineBackend({ binding: env.METRICS }),
   }),
 );
 
@@ -183,6 +198,7 @@ app.post(
     const body = await c.req.json<{ orderId: string }>();
     c.var.log.set({ order: { id: body.orderId } });
     c.var.log.info("Order created");
+    c.var.metrics.add("orderCreated", 1, { source: "api" });
     return c.json({ status: "created" }, 201);
   },
 );

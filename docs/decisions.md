@@ -20,7 +20,9 @@ Refs: #5, #4
 
 Analytics Engine is the default backend because it needs one binding and no provisioning. Each metric declares its dimensions in a fixed order so blob positions stay stable. Basin Pipelines stays as the opt-in for exact counts, retention beyond three months, or volume above about 10 million points a month, where its write path is cheaper.
 
-Revisit when: Analytics Engine gains named columns, or starts billing.
+Declarations live at module scope in `defineMetrics`, which throws at startup on a declaration that cannot be written consistently; data points go to a recorder that `createMetrics` makes per unit of work, as the logger does, so nothing a request mutates is shared. The layout is fixed: index1 is the metric name, so sampling is per metric and a rare metric keeps its resolution; blob1 to blob5 hold namespace, service, metric, unit and requestId; declared dimensions follow, with `""` for a missing one, which caps a metric at 15. An undeclared dimension is ignored with one warning per recorder rather than written or thrown. A recorder keeps the first 250 points and reports the rest as one count at flush. `flushSync` and `autoFlush` went: a recorder per unit of work makes `flush()` the one write path. The Pipelines record keeps `correlation_id` so existing streams, whose schemas cannot change, keep working.
+
+Revisit when: Analytics Engine gains named columns, or starts billing, or raises the 20-blob or 250-point limits.
 
 ## Hono route: observed during dispatch, not looked up afterwards
 2026-12-15

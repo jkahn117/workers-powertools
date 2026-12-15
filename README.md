@@ -9,7 +9,7 @@ A developer toolkit for observability and reliability best practices for Cloudfl
 | Package | Description | npm |
 | --- | --- | --- |
 | [`@workers-powertools/logger`](./packages/logger) | Request-scoped wide-event logger: one JSON line per request with route, status, duration and the handler's outcome | `npm i @workers-powertools/logger` |
-| [`@workers-powertools/metrics`](./packages/metrics) | Named business metrics via Cloudflare Pipelines with per-call dimensions, correlation IDs, and non-blocking flush | `npm i @workers-powertools/metrics` |
+| [`@workers-powertools/metrics`](./packages/metrics) | Named business metrics with declared dimensions, one recorder per request, written to Analytics Engine or Basin Pipelines | `npm i @workers-powertools/metrics` |
 | [`@workers-powertools/idempotency`](./packages/idempotency) | Exactly-once execution with pluggable persistence (KV, D1) for webhooks, queue consumers, and payment flows | `npm i @workers-powertools/idempotency` |
 
 ### Framework Adapters
@@ -72,109 +72,37 @@ Output for a successful request:
 
 ### Metrics
 
-#### Buffered mode — Worker fetch handlers
-
-The default. Metrics are queued and written together after the response is sent, so they never add latency to the request. Dimensions are passed per-metric to avoid concurrency hazards in shared-isolate environments.
+Declare each metric's unit and dimensions once, at module scope. Create one recorder per request and flush it after the response. The declared order of dimensions is the column layout in Analytics Engine, so every data point for a metric writes each dimension to the same column. See the [metrics README](./packages/metrics) for the column layout, a SQL API query and the Basin Pipelines backend.
 
 ```typescript
-import { Metrics, MetricUnit, PipelinesBackend } from "@workers-powertools/metrics";
+import { AnalyticsEngineBackend, createMetrics, defineMetrics, MetricUnit } from "@workers-powertools/metrics";
 
-const metrics = new Metrics({
-  namespace: "ecommerce",
-  serviceName: "orders",
-  defaultDimensions: { environment: "production" },
+const definitions = defineMetrics({
+  orderPlaced: { unit: MetricUnit.Count, dimensions: ["paymentMethod", "region"] },
+  checkoutLatency: { unit: MetricUnit.Milliseconds, dimensions: ["step"] },
 });
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    metrics.setBackend(new PipelinesBackend({ binding: env.METRICS_PIPELINE }));
-
-    const start = Date.now();
-    const result = await processOrder(request);
-
-    metrics.addMetric("orderLatency", MetricUnit.Milliseconds, Date.now() - start, {
-      endpoint: "/orders",
+    const metrics = createMetrics({
+      definitions,
+      backend: new AnalyticsEngineBackend({ binding: env.METRICS }),
+      request,
+      env,
     });
-    metrics.addMetric("orderValue", MetricUnit.None, result.total, {
-      endpoint: "/orders",
-    });
-
-    // Non-blocking — writes happen after the response is returned
-    ctx.waitUntil(metrics.flush());
-    return new Response(JSON.stringify(result));
+    try {
+      const order = await placeOrder(request);
+      metrics.add("orderPlaced", 1, { paymentMethod: order.paymentMethod, region: order.region });
+      return Response.json(order);
+    } finally {
+      // Written after the response is sent. flush() never rejects.
+      ctx.waitUntil(metrics.flush());
+    }
   },
 };
 ```
 
-#### `flushSync()` — Durable Object RPC methods without ExecutionContext
-
-When `this.ctx` is not available, call `flushSync()` directly — the backend's `writeSync()` method handles async delivery internally.
-
-```typescript
-import { DurableObject } from "cloudflare:workers";
-import { Metrics, MetricUnit, PipelinesBackend } from "@workers-powertools/metrics";
-
-const metrics = new Metrics({ namespace: "slide-builder", serviceName: "api" });
-
-export class SlideBuilder extends DurableObject {
-  async generateSlides(prompt: string, correlationId: string) {
-    metrics.setBackend(new PipelinesBackend({ binding: this.env.METRICS_PIPELINE }));
-    metrics.setCorrelationId(correlationId);
-
-    metrics.addMetric("slidesGenerated", MetricUnit.Count, 1, {
-      prompt_length: String(prompt.length),
-    });
-
-    const result = await buildSlides(prompt);
-
-    metrics.addMetric("slideCount", MetricUnit.None, result.slides.length, {
-      prompt_length: String(prompt.length),
-    });
-
-    // Option A: if this.ctx is available
-    this.ctx.waitUntil(metrics.flush());
-
-    // Option B: if ctx is not available
-    metrics.flushSync();
-
-    return result;
-  }
-}
-```
-
-#### `autoFlush: true` — alarm handlers and queue consumers
-
-When there is no `ExecutionContext` at all (scheduled alarms, queue callbacks in some configurations), set `autoFlush: true`. Each metric is written immediately on `addMetric()` — no explicit flush call needed, ever.
-
-```typescript
-import { DurableObject } from "cloudflare:workers";
-import { Metrics, MetricUnit, PipelinesBackend } from "@workers-powertools/metrics";
-
-const metrics = new Metrics({
-  namespace: "slide-builder",
-  serviceName: "api",
-  autoFlush: true,
-});
-
-export class SlideBuilder extends DurableObject {
-  async alarm() {
-    metrics.setBackend(new PipelinesBackend({ binding: this.env.METRICS_PIPELINE }));
-    metrics.addMetric("alarmFired", MetricUnit.Count, 1); // written immediately
-    await runScheduledCleanup();
-    metrics.addMetric("cleanupComplete", MetricUnit.Count, 1); // written immediately
-    // No flush() call needed
-  }
-}
-```
-
-> **Which mode to use:**
->
-> | Context                          | Mode               | Call                                    |
-> | -------------------------------- | ------------------ | --------------------------------------- |
-> | Worker fetch handler             | Buffered (default) | `ctx.waitUntil(metrics.flush())`        |
-> | DO RPC with `this.ctx` available | Buffered           | `this.ctx.waitUntil(metrics.flush())`   |
-> | DO RPC without ctx               | Buffered           | `metrics.flushSync()`                   |
-> | DO alarm / queue consumer        | Auto-flush         | `autoFlush: true`, no flush call needed |
+`env.METRICS` is an `analytics_engine_datasets` binding. `POWERTOOLS_SERVICE_NAME` and `POWERTOOLS_METRICS_NAMESPACE` in `env` set the service and namespace columns.
 
 ### Idempotency
 
@@ -221,19 +149,20 @@ export default {
 
 ```typescript
 import { Hono } from "hono";
-import { Metrics } from "@workers-powertools/metrics";
-import { PipelinesBackend } from "@workers-powertools/metrics/pipelines";
-import type { PipelineBinding } from "@workers-powertools/metrics/pipelines";
+import { AnalyticsEngineBackend, defineMetrics, MetricUnit } from "@workers-powertools/metrics";
 import {
   injectLogger,
   injectMetrics,
   injectIdempotency,
   type LoggerVariables,
+  type MetricsVariables,
 } from "@workers-powertools/hono";
 import { IdempotencyConfig } from "@workers-powertools/idempotency";
 import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
-const metrics = new Metrics({ namespace: "my-api", serviceName: "my-api" });
+const definitions = defineMetrics({
+  orderCreated: { unit: MetricUnit.Count, dimensions: ["source"] },
+});
 
 // Lazily initialised on first request (env bindings unavailable at module scope).
 let persistenceLayer: KVPersistenceLayer | undefined;
@@ -242,15 +171,18 @@ const idempotencyConfig = new IdempotencyConfig({
   expiresAfterSeconds: 3600,
 });
 
-const app = new Hono<{ Bindings: Env; Variables: LoggerVariables }>();
+const app = new Hono<{ Bindings: Env; Variables: LoggerVariables & MetricsVariables<typeof definitions> }>();
 
 // One logger per request as c.var.log, emitted once after the handler with
 // route, status and durationMs. POWERTOOLS_LOG_LEVEL in env sets the floor.
 app.use(injectLogger({ service: "my-api" }));
+// One metrics recorder per request as c.var.metrics. Records request_duration
+// and request_count, and flushes to Analytics Engine after the response.
 app.use(
-  injectMetrics(metrics, {
-    backendFactory: (env) =>
-      new PipelinesBackend({ binding: env.METRICS_PIPELINE as PipelineBinding }),
+  injectMetrics({
+    definitions,
+    service: "my-api",
+    backend: (env: Env) => new AnalyticsEngineBackend({ binding: env.METRICS }),
   }),
 );
 
@@ -282,6 +214,7 @@ app.post(
   async (c) => {
     const body = await c.req.json<{ orderId: string }>();
     c.var.log.set({ order: { id: body.orderId } });
+    c.var.metrics.add("orderCreated", 1, { source: "api" });
     // Handler only runs once per unique Idempotency-Key header value.
     return c.json({ orderId: body.orderId, status: "created" }, 201);
   },
@@ -550,7 +483,7 @@ pnpm clean         # Remove all build artifacts
 workers-powertools/
 ├── packages/
 │   ├── logger/            # Request-scoped wide-event logger
-│   ├── metrics/           # Analytics Engine metrics
+│   ├── metrics/           # Business metrics (Analytics Engine, Basin Pipelines)
 │   ├── idempotency/       # Exactly-once execution
 │   └── hono/              # Hono middleware adapters (logger, metrics, idempotency)
 ├── examples/
