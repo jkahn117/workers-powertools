@@ -14,10 +14,12 @@
  *           gives that request its own logger. Handlers add fields and an
  *           outcome; emit() in the finally block writes one JSON line.
  *
- * Metrics — PipelinesBackend writes named-field JSON records to Cloudflare
- *           Pipelines → R2/Iceberg, queryable by column name via R2 SQL.
+ * Metrics — defineMetrics declares each metric's dimensions once, in a fixed
+ *           order. createMetrics({ request, env }) gives each request its own
+ *           recorder; flush() in the finally block writes the data points to
+ *           the Analytics Engine dataset bound as env.METRICS.
  *
- * Idempotency — makeIdempotent() wraps ItemService.create so duplicate POSTs
+ * Idempotency — makeIdempotent() wraps item creation so duplicate POSTs
  *               with the same Idempotency-Key header return the stored result.
  *
  * ─────────────────────────────────────────────────────────────────────────────
@@ -25,23 +27,27 @@
 
 import { createLogger } from "@workers-powertools/logger";
 import type { Logger } from "@workers-powertools/logger";
-import { Metrics, MetricUnit, PipelinesBackend } from "@workers-powertools/metrics";
-import type { PipelineBinding } from "@workers-powertools/metrics";
+import { AnalyticsEngineBackend, createMetrics, defineMetrics, MetricUnit } from "@workers-powertools/metrics";
+import type { Metrics } from "@workers-powertools/metrics";
 import { makeIdempotent, IdempotencyConfig } from "@workers-powertools/idempotency";
 import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
 export interface Env {
   // POWERTOOLS_SERVICE_NAME, POWERTOOLS_LOG_LEVEL, POWERTOOLS_METRICS_NAMESPACE
-  // are set as vars in wrangler.jsonc. The logger reads them from env.
-  METRICS_PIPELINE: PipelineBinding;
+  // are set as vars in wrangler.jsonc. The logger and metrics read them from env.
+  METRICS: AnalyticsEngineDataset;
   IDEMPOTENCY_KV: KVNamespace;
 }
 
 type Item = { id: string; name: string; createdAt: string };
 type CreateItemEvent = { idempotencyKey: string; name: string };
 
-// namespace resolved from env vars at runtime.
-const metrics = new Metrics();
+// Declared once at module scope; nothing here changes per request. The order
+// of each metric's dimensions is its Analytics Engine column layout.
+const metricDefinitions = defineMetrics({
+  itemCreated: { unit: MetricUnit.Count, dimensions: ["source"] },
+});
+type ItemMetrics = Metrics<typeof metricDefinitions>;
 
 // Lazily initialised on first request — env bindings unavailable at module scope.
 let persistenceLayer: KVPersistenceLayer | undefined;
@@ -69,10 +75,6 @@ class ItemService {
     const id = crypto.randomUUID();
     const item: Item = { id, name: event.name, createdAt: new Date().toISOString() };
     this.store.set(id, item);
-    metrics.addMetric("itemCreated", MetricUnit.Count, 1, {
-      route: "/items",
-      method: "POST",
-    });
     return item;
   }
 
@@ -83,16 +85,15 @@ class ItemService {
 
 const service = new ItemService();
 
-const createItemIdempotent = makeIdempotent((event: CreateItemEvent) => service.create(event), {
-  get persistenceLayer() {
-    if (!persistenceLayer) throw new Error("Idempotency persistence layer not initialised");
-    return persistenceLayer;
-  },
-  config: idempotencyConfig,
-});
-
 /** Manual routing. Each branch sets the route template and its outcome on `log`. */
-async function route(request: Request, method: string, path: string, env: Env, log: Logger): Promise<Response> {
+async function route(
+  request: Request,
+  method: string,
+  path: string,
+  env: Env,
+  log: Logger,
+  metrics: ItemMetrics,
+): Promise<Response> {
   if (method === "GET" && path === "/items") {
     log.setRoute("/items");
     const items = await service.list();
@@ -109,7 +110,17 @@ async function route(request: Request, method: string, path: string, env: Env, l
     }
     persistenceLayer ??= new KVPersistenceLayer({ binding: env.IDEMPOTENCY_KV });
     const idempotencyKey = request.headers.get("Idempotency-Key") ?? body.name;
-    const item = await createItemIdempotent({ idempotencyKey, name: body.name });
+    // Wrapped per request so the function records to this request's metrics.
+    // A replay returns the stored item without running it, so it is not counted twice.
+    const createItem = makeIdempotent(
+      async (event: CreateItemEvent) => {
+        const created = await service.create(event);
+        metrics.add("itemCreated", 1, { source: "api" });
+        return created;
+      },
+      { persistenceLayer, config: idempotencyConfig },
+    );
+    const item = await createItem({ idempotencyKey, name: body.name });
     log.set({ item: { id: item.id } });
     log.info("Item created");
     return Response.json(item, { status: 201 });
@@ -137,13 +148,21 @@ export default {
     const { method } = request;
     const path = url.pathname;
 
-    // One logger per request. Nothing is shared between requests.
+    // One logger and one metrics recorder per request. Nothing is shared between requests.
     const log = createLogger({ request, env, ctx });
-    metrics.setBackend(new PipelinesBackend({ binding: env.METRICS_PIPELINE }));
+    // requestId: log.requestId gives the data points the logger's ID, including the
+    // UUID it generates when the request has no x-request-id or cf-ray header.
+    const metrics = createMetrics({
+      definitions: metricDefinitions,
+      backend: new AnalyticsEngineBackend({ binding: env.METRICS }),
+      request,
+      env,
+      requestId: log.requestId,
+    });
 
     let response: Response | undefined;
     try {
-      response = await route(request, method, path, env, log);
+      response = await route(request, method, path, env, log, metrics);
       return response;
     } catch (error) {
       log.error("Unhandled error", { error });

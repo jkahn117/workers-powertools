@@ -87,4 +87,11 @@ export interface Logger {
   emit(extra?: Fields): void;
   /** Whether `emit()` has run. */
   readonly emitted: boolean;
+  /**
+   * The request ID worked out when the logger was created: the `requestId`
+   * option, `x-request-id`, `cf-ray`, or a generated UUID. Pass it to other
+   * per-request tools, such as `createMetrics`, so their records join on
+   * one ID. `set({ requestId })` changes the emitted field, not this value.
+   */
+  readonly requestId: string;
 }

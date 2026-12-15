@@ -7,8 +7,8 @@
  * Run: pnpm test (from this directory)
  */
 
-import { SELF } from "cloudflare:test";
-import { describe, it, expect } from "vitest";
+import { env, SELF } from "cloudflare:test";
+import { describe, it, expect, vi } from "vitest";
 
 describe("Items API", () => {
   describe("GET /items", () => {
@@ -62,9 +62,37 @@ describe("Items API", () => {
   });
 
   describe("Metrics middleware (after Step 3)", () => {
-    it.todo("request_duration metric is recorded for every route");
-    it.todo("itemCreated metric is recorded on POST /items");
-    // Tip: injectMetrics auto-records duration; custom metrics need explicit calls.
+    it("writes itemCreated to Analytics Engine on POST /items", async () => {
+      const writeDataPoint = vi.spyOn(env.METRICS, "writeDataPoint");
+      const response = await SELF.fetch("http://example.com/items", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-request-id": "req-metrics" },
+        body: JSON.stringify({ name: "Gadget" }),
+      });
+      expect(response.status).toBe(201);
+      await vi.waitFor(() => expect(writeDataPoint).toHaveBeenCalledOnce());
+      expect(writeDataPoint.mock.calls.map(([point]) => point?.blobs)).toEqual([
+        ["items-api", "hono-worker", "itemCreated", "Count", "req-metrics", "api"],
+      ]);
+    });
+
+    it("uses the logger's generated request ID when the request has none", async () => {
+      const writeDataPoint = vi.spyOn(env.METRICS, "writeDataPoint");
+      writeDataPoint.mockClear();
+      const log = vi.spyOn(console, "log");
+      const response = await SELF.fetch("http://example.com/items", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Gizmo" }),
+      });
+      expect(response.status).toBe(201);
+      await vi.waitFor(() => expect(writeDataPoint).toHaveBeenCalledOnce());
+      const line = log.mock.calls.map(([text]) => String(text)).find((text) => text.includes('"Item created"'));
+      const requestId = (JSON.parse(line ?? "{}") as { requestId?: string }).requestId;
+      expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(writeDataPoint.mock.calls[0]?.[0]?.blobs?.[4]).toBe(requestId);
+    });
+    // Tip: request_duration and request_count are opt-in with requestMetrics: true.
   });
 
   describe("Idempotency middleware (after Step 4)", () => {
