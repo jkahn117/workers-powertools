@@ -5,7 +5,7 @@ import { makeIdempotent, IdempotencyConflictError } from "../../../src/makeIdemp
 import { IdempotencyConfig } from "../../../src/config";
 import { hashPayload } from "../../../src/utils";
 import type { PersistenceLayer } from "../../../src/persistence";
-import { createFakeD1, createFakeKV, settle } from "../fakes";
+import { createFakeD1, createFakeKV, settle, D1_MAX_ROW_BYTES, KV_MAX_VALUE_BYTES } from "../fakes";
 
 /** What a store holds for a key, read past the layer. */
 interface StoredRow {
@@ -16,6 +16,8 @@ interface StoredRow {
 
 interface StoreUnderTest {
   layer: PersistenceLayer;
+  /** A result too large for the store once serialised. */
+  tooLarge: string;
   initialize(): Promise<void>;
   read(key: string): StoredRow | undefined;
 }
@@ -25,6 +27,7 @@ function d1Store(): StoreUnderTest {
   const layer = new D1PersistenceLayer({ binding: d1.binding as unknown as D1Database });
   return {
     layer,
+    tooLarge: "x".repeat(D1_MAX_ROW_BYTES),
     initialize: () => layer.initialize(),
     read(key) {
       const row = d1.db
@@ -48,6 +51,7 @@ function kvStore(): StoreUnderTest {
   const layer = new KVPersistenceLayer({ binding: kv.location() as unknown as KVNamespace });
   return {
     layer,
+    tooLarge: "x".repeat(KV_MAX_VALUE_BYTES),
     initialize: async () => {},
     read(key) {
       const stored = kv.central.get(`idempotency:${key}`);
@@ -157,5 +161,114 @@ describe.each([
     const third = vi.fn(async () => "C");
     await expect(settle(wrap(third)({ id: "slow" }))).resolves.toBe("B");
     expect(third).not.toHaveBeenCalled();
+  });
+
+  it("A finishing with a result too large to store after B completed writes no completion record over B's", async () => {
+    const a = deferred<string>();
+    const { runA } = await startRunAAndOutliveItsClaim(a.promise);
+    await expect(settle(wrap(async () => "B")({ id: "slow" }))).resolves.toBe("B");
+
+    a.resolve(store.tooLarge);
+
+    await expect(settle(runA)).resolves.toBe(store.tooLarge);
+    expect(store.read(key)).toMatchObject({ status: "COMPLETED", result: "B" });
+    await expect(settle(wrap(async () => "C")({ id: "slow" }))).resolves.toBe("B");
+  });
+
+  it("A finishing with a result too large to store while B runs leaves B's claim in place", async () => {
+    const a = deferred<string>();
+    const b = deferred<string>();
+    const { runA, claimA } = await startRunAAndOutliveItsClaim(a.promise);
+    const runB = wrap(() => b.promise)({ id: "slow" });
+    await vi.waitFor(() => expect(store.read(key)?.expiresAt).toBeGreaterThan(claimA));
+    const claimB = store.read(key)!.expiresAt;
+
+    a.resolve(store.tooLarge);
+
+    await expect(settle(runA)).resolves.toBe(store.tooLarge);
+    expect(store.read(key)).toMatchObject({ status: "IN_PROGRESS", expiresAt: claimB });
+    await expect(settle(wrap(async () => "C")({ id: "slow" }))).rejects.toThrow(IdempotencyConflictError);
+
+    b.resolve("B");
+    await expect(settle(runB)).resolves.toBe("B");
+    expect(store.read(key)).toMatchObject({ status: "COMPLETED", result: "B" });
+  });
+});
+
+/**
+ * The result write reaches the store and then throws, for example because the connection drops
+ * before the reply arrives. The writes that follow it must not replace the stored result, and the
+ * warning must not blame a takeover that did not happen.
+ */
+describe.each([
+  ["D1", d1Store],
+  ["KV, one location", kvStore],
+])("a result write that commits and then throws (%s)", (_name, createStore) => {
+  const config = new IdempotencyConfig({ eventKeyPath: "id", inProgressExpiresAfterSeconds: 60 });
+  const commitError = new Error("connection lost after the write");
+  let store: StoreUnderTest;
+  let key: string;
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000_000);
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    store = createStore();
+    await store.initialize();
+    key = await hashPayload("flaky");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** The first result write commits and then throws; with `retryFails`, later result writes throw without writing. */
+  function failAfterCommit({ retryFails }: { retryFails: boolean }) {
+    const update = store.layer.updateRecord.bind(store.layer);
+    let resultWrites = 0;
+    vi.spyOn(store.layer, "updateRecord").mockImplementation(async (record, claimExpiresAt) => {
+      if (record.status === "COMPLETED" && ++resultWrites === 1) {
+        await update(record, claimExpiresAt);
+        throw commitError;
+      }
+      if (record.status === "COMPLETED" && retryFails) {
+        throw new Error("storage down");
+      }
+      return update(record, claimExpiresAt);
+    });
+  }
+
+  it.each([
+    ["its retry finds the claim gone", false],
+    ["its retry fails too, so the completion record is written", true],
+  ])("keeps the stored result when %s", async (_label, retryFails) => {
+    failAfterCommit({ retryFails });
+    const handler = vi.fn(async (_event: { id: string }) => "done");
+    const idempotentFn = makeIdempotent(handler, { persistenceLayer: store.layer, config });
+
+    await expect(settle(idempotentFn({ id: "flaky" }))).resolves.toBe("done");
+
+    expect(store.read(key)).toMatchObject({ status: "COMPLETED", result: "done" });
+    vi.setSystemTime(10_000_000 + 61_000);
+    await expect(settle(idempotentFn({ id: "flaky" }))).resolves.toBe("done");
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["its retry finds the claim gone", false],
+    ["the completion record finds the claim gone", true],
+  ])("logs the original error, without blaming a takeover, when %s", async (_label, retryFails) => {
+    failAfterCommit({ retryFails });
+    const idempotentFn = makeIdempotent(async (_event: { id: string }) => "done", {
+      persistenceLayer: store.layer,
+      config,
+    });
+
+    await settle(idempotentFn({ id: "flaky" }));
+
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(expect.not.stringContaining("expired"), commitError);
   });
 });

@@ -34,6 +34,7 @@ import {
   IdempotencyConfig,
   IdempotencyConflictError,
   IdempotencyPayloadMismatchError,
+  IdempotencyResultNotStoredError,
 } from "@workers-powertools/idempotency";
 import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
@@ -129,15 +130,37 @@ async function route(
     try {
       item = await createItem({ idempotencyKey, name: body.name });
     } catch (error) {
+      // The bodies carry the same `code` values as the Hono middleware, so clients can branch on them.
       // A duplicate of a request still running: the client should retry later with the same key.
       if (error instanceof IdempotencyConflictError) {
         log.warn("Item not created: a request with this key is in progress");
-        return new Response("A request with this Idempotency-Key is already being processed", { status: 409 });
+        return Response.json(
+          { error: "A request with this Idempotency-Key is already being processed", code: "idempotency_in_progress" },
+          { status: 409 },
+        );
+      }
+      // The first request created the item, but its result could not be stored. The client must
+      // stop retrying: the request succeeded.
+      if (error instanceof IdempotencyResultNotStoredError) {
+        log.warn("Item not created again: the first request completed, but its result was not stored");
+        return Response.json(
+          {
+            error: "A request with this Idempotency-Key already completed, but its response was not stored",
+            code: "idempotency_response_not_stored",
+          },
+          { status: 409 },
+        );
       }
       // Only with payloadValidationEnabled: the key was used for a different item.
       if (error instanceof IdempotencyPayloadMismatchError) {
         log.warn("Item not created: key reused with a different payload");
-        return new Response("This Idempotency-Key was already used with a different request", { status: 422 });
+        return Response.json(
+          {
+            error: "This Idempotency-Key was already used with a different request",
+            code: "idempotency_request_mismatch",
+          },
+          { status: 422 },
+        );
       }
       throw error;
     }

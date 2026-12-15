@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vite-plus/test";
 import { makeIdempotent, IdempotencyConflictError, IdempotencyPayloadMismatchError } from "../../src/makeIdempotent";
 import { IdempotencyConfig } from "../../src/config";
-import { IdempotencyInvalidEventError } from "../../src/errors";
+import { IdempotencyInvalidEventError, IdempotencyResultNotStoredError } from "../../src/errors";
 import { hashPayload } from "../../src/utils";
 import type { PersistenceLayer, IdempotencyRecord } from "../../src/persistence";
 
@@ -367,9 +367,11 @@ describe("makeIdempotent", () => {
   });
 
   describe("storage failures after the function ran", () => {
-    it("returns the result and keeps the IN_PROGRESS record when updateRecord fails", async () => {
+    it("returns the result and keeps the IN_PROGRESS record when updateRecord fails for the result and the completion record", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      persistence.updateRecord = async () => {
+      const statuses: Array<string> = [];
+      persistence.updateRecord = async (record) => {
+        statuses.push(record.status);
         throw new Error("storage down");
       };
       const handler = vi.fn().mockResolvedValue("charged");
@@ -382,6 +384,50 @@ describe("makeIdempotent", () => {
       await expect(idempotentFn({ orderId: "order-17" })).rejects.toThrow(IdempotencyConflictError);
       expect(handler).toHaveBeenCalledOnce();
       expect(warn).toHaveBeenCalledOnce();
+      expect(statuses).toEqual(["COMPLETED", "COMPLETED", "COMPLETED_WITHOUT_RESULT"]);
+    });
+
+    it("stores a completion record without the result when only the result write fails", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const update = persistence.updateRecord.bind(persistence);
+      persistence.updateRecord = async (record, claimExpiresAt) => {
+        if (record.status === "COMPLETED") {
+          throw new Error("too big");
+        }
+        return update(record, claimExpiresAt);
+      };
+      const handler = vi.fn().mockResolvedValue("charged");
+      const idempotentFn = makeIdempotent(handler, { persistenceLayer: persistence, config });
+
+      await expect(idempotentFn({ orderId: "order-20" })).resolves.toBe("charged");
+
+      expect(onlyRecord(persistence)).toMatchObject({ status: "COMPLETED_WITHOUT_RESULT", result: undefined });
+      const retry = idempotentFn({ orderId: "order-20" });
+      await expect(retry).rejects.toBeInstanceOf(IdempotencyResultNotStoredError);
+      await expect(retry).rejects.toMatchObject({ summary: undefined });
+      expect(handler).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledOnce();
+    });
+
+    it("checks the payload before answering with IdempotencyResultNotStoredError", async () => {
+      const key = await hashPayload("order-21");
+      persistence.store.set(key, {
+        idempotencyKey: key,
+        status: "COMPLETED_WITHOUT_RESULT",
+        expiresAt: Date.now() + 60_000,
+        payloadHash: await hashPayload(JSON.stringify({ amount: 1, orderId: "order-21" })),
+      });
+      const idempotentFn = makeIdempotent(async () => "ok", {
+        persistenceLayer: persistence,
+        config: new IdempotencyConfig({ eventKeyPath: "orderId", payloadValidationEnabled: true }),
+      });
+
+      await expect(idempotentFn({ orderId: "order-21", amount: 2 })).rejects.toBeInstanceOf(
+        IdempotencyPayloadMismatchError,
+      );
+      await expect(idempotentFn({ orderId: "order-21", amount: 1 })).rejects.toBeInstanceOf(
+        IdempotencyResultNotStoredError,
+      );
     });
 
     it("rethrows the function's error when deleteRecord also fails", async () => {

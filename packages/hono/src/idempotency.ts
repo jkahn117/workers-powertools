@@ -93,6 +93,23 @@ function toResponse(stored: unknown): Response {
   throw malformedResponseError();
 }
 
+/**
+ * The Location header kept with a response that was too large to store, read leniently: a summary
+ * in any other shape, including one a later version writes, gives none.
+ */
+function storedLocation(error: unknown): Record<string, string> | undefined {
+  const summary: unknown = error instanceof Error && "summary" in error ? error.summary : undefined;
+  if (typeof summary === "object" && summary !== null && "headers" in summary && Array.isArray(summary.headers)) {
+    const entries: Array<unknown> = summary.headers;
+    for (const entry of entries) {
+      if (Array.isArray(entry) && entry[0] === "location" && typeof entry[1] === "string") {
+        return { location: entry[1] };
+      }
+    }
+  }
+  return undefined;
+}
+
 /** What the middleware stores for a response it will replay. */
 interface StoredResponse {
   status: number;
@@ -108,7 +125,10 @@ interface StoredResponse {
  * A response of 400 or above, or a thrown error, is not stored, so a retry runs the handler again.
  * A duplicate that arrives while the first request is running gets 409; a key reused with a
  * different method, path, query or body gets 422 when payload validation is on (the default); a
- * stored record that cannot be read gets 500 without running the handler.
+ * stored record that cannot be read gets 500 without running the handler. A response that cannot be
+ * stored is returned once; later requests get 409 with the code `idempotency_response_not_stored`
+ * and its Location header, and the handler does not run again until `expiresAfterSeconds` has
+ * passed. Each of these answers is JSON with an `error` message and a stable `code`.
  *
  * @param options - Persistence layer, lifetimes, payload validation and optional header name.
  */
@@ -155,6 +175,8 @@ export function injectIdempotency(options: InjectIdempotencyOptions) {
           return options.persistenceLayer;
         },
         config,
+        // Stored in place of a response too large to store: everything but the body.
+        resultSummary: ({ status, headers }) => ({ status, headers }),
       },
     );
 
@@ -188,18 +210,37 @@ export function injectIdempotency(options: InjectIdempotencyOptions) {
         return;
       }
       const name = error instanceof Error ? error.name : "";
+      // `code` is part of the API: clients branch on it, not on the message.
+      const answer = (status: 409 | 422 | 500, code: string, message: string, headers?: Record<string, string>) => {
+        c.res = c.json({ error: message, code }, status, headers);
+      };
       if (name === "IdempotencyConflictError") {
-        c.res = c.json({ error: "A request with this idempotency key is already being processed" }, 409);
-        return;
+        return answer(409, "idempotency_in_progress", "A request with this idempotency key is already being processed");
+      }
+      if (name === "IdempotencyResultNotStoredError") {
+        // The handler ran, so this is not a failure. Only Location is replayed: the other headers
+        // describe a body this answer does not carry.
+        return answer(
+          409,
+          "idempotency_response_not_stored",
+          "A request with this idempotency key already completed, but its response was not stored",
+          storedLocation(error),
+        );
       }
       if (name === "IdempotencyPayloadMismatchError") {
-        c.res = c.json({ error: "This idempotency key was already used with a different request" }, 422);
-        return;
+        return answer(
+          422,
+          "idempotency_request_mismatch",
+          "This idempotency key was already used with a different request",
+        );
       }
       if (name === "IdempotencyMalformedRecordError") {
         // The handler may already have run for this key, so it does not run again.
-        c.res = c.json({ error: "The stored record for this idempotency key cannot be read" }, 500);
-        return;
+        return answer(
+          500,
+          "idempotency_record_unreadable",
+          "The stored record for this idempotency key cannot be read",
+        );
       }
       throw error;
     }

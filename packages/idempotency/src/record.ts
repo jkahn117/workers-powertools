@@ -27,7 +27,7 @@ export function parseRecord(value: unknown, idempotencyKey: string, now: number)
     return undefined;
   }
   if (
-    (status !== "IN_PROGRESS" && status !== "COMPLETED") ||
+    (status !== "IN_PROGRESS" && status !== "COMPLETED" && status !== "COMPLETED_WITHOUT_RESULT") ||
     !("idempotencyKey" in value) ||
     value.idempotencyKey !== idempotencyKey ||
     (payloadHash !== undefined && typeof payloadHash !== "string")
