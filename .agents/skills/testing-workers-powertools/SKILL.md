@@ -26,9 +26,7 @@ pnpm build
 
 ### Unit Tests
 ```bash
-pnpm test          # All 18 test suites via turbo
-pnpm lint          # ESLint
-pnpm typecheck     # TypeScript strict
+pnpm check         # Build, then format check, lint, typecheck and package tests
 pnpm size          # Bundle size budgets
 ```
 

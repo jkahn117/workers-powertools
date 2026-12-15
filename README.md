@@ -522,7 +522,7 @@ Useful for: monthly error rate reports, billing analytics keyed on business even
 
 ### Prerequisites
 
-- Node.js >= 20
+- Node.js 22.18 or later on 22.x, 24.11 or later on 24.x, or 26 and later (the versions Vite+ supports)
 - pnpm >= 10
 
 ### Setup
@@ -534,13 +534,14 @@ pnpm install
 ### Commands
 
 ```bash
-pnpm build        # Build all packages (via Turborepo)
-pnpm test         # Run tests across all packages
-pnpm lint         # Lint all packages
-pnpm format       # Format source files with Prettier
-pnpm format:check # Check formatting without writing
-pnpm typecheck    # Run TypeScript type checking
-pnpm clean        # Remove all build artifacts
+pnpm check         # Build, then format check, lint, typecheck and tests
+pnpm build         # Build all packages with vp pack, in dependency order
+pnpm test          # Build, then run the package tests
+pnpm format        # Format the repository with vp fmt
+pnpm lint          # Lint with vp lint
+pnpm size          # Check each package against its gzipped size budget
+pnpm check-exports # Check that every exports-map path exists in dist
+pnpm clean         # Remove all build artifacts
 ```
 
 ### Project Structure
@@ -556,11 +557,9 @@ workers-powertools/
 ├── examples/
 │   ├── vanilla-worker/    # Plain Workers example (no framework)
 │   └── hono-worker/       # Hono example with middleware adapters
-├── turbo.json             # Turborepo task config
+├── vite.config.ts         # Vite+ format and lint config (each package has its own for pack and test)
 ├── pnpm-workspace.yaml    # pnpm workspace definition
-├── tsconfig.base.json     # Shared TypeScript config
-├── eslint.config.mjs      # ESLint flat config
-└── vitest.workspace.ts    # Vitest workspace config
+└── tsconfig.base.json     # Shared TypeScript config
 ```
 
 ### Adding a Changeset
