@@ -21,7 +21,11 @@ export class IdempotencyConfig {
    */
   readonly inProgressExpiresAfterSeconds: number;
 
-  /** Whether a retry must carry the same payload as the first call. */
+  /**
+   * Whether a retry must carry the same payload as the first call. Off by default: the hash covers
+   * the whole event, so delivery metadata in it, such as a queue message's `attempts`, would make
+   * every redelivery fail with a mismatch.
+   */
   readonly payloadValidationEnabled: boolean;
 
   constructor(options: {
@@ -39,6 +43,6 @@ export class IdempotencyConfig {
       "inProgressExpiresAfterSeconds",
       options.inProgressExpiresAfterSeconds ?? 60,
     );
-    this.payloadValidationEnabled = options.payloadValidationEnabled ?? true;
+    this.payloadValidationEnabled = options.payloadValidationEnabled ?? false;
   }
 }

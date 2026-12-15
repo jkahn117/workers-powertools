@@ -165,8 +165,24 @@ describe("makeIdempotent", () => {
   });
 
   describe("payload validation", () => {
-    it("is on by default", () => {
-      expect(new IdempotencyConfig({ eventKeyPath: "id" }).payloadValidationEnabled).toBe(true);
+    const validating = new IdempotencyConfig({ eventKeyPath: "orderId", payloadValidationEnabled: true });
+
+    it("is off by default", () => {
+      expect(new IdempotencyConfig({ eventKeyPath: "id" }).payloadValidationEnabled).toBe(false);
+    });
+
+    it("returns the stored result to a redelivered queue message with the default config", async () => {
+      // A workerd queue Message carries `attempts` as an own enumerable property, so it changes
+      // between deliveries of the same message.
+      const handler = vi.fn(async (_message: { id: string; attempts: number; body: unknown }) => "done");
+      const idempotentFn = makeIdempotent(handler, {
+        persistenceLayer: persistence,
+        config: new IdempotencyConfig({ eventKeyPath: "id" }),
+      });
+
+      await idempotentFn({ id: "msg-1", attempts: 1, body: { orderId: "o-1" } });
+      await expect(idempotentFn({ id: "msg-1", attempts: 2, body: { orderId: "o-1" } })).resolves.toBe("done");
+      expect(handler).toHaveBeenCalledOnce();
     });
 
     it("rejects a retry whose payload differs from the first call with IdempotencyPayloadMismatchError", async () => {
@@ -191,7 +207,7 @@ describe("makeIdempotent", () => {
           new Promise<void>((r) => {
             resolve = r;
           }),
-        { persistenceLayer: persistence, config },
+        { persistenceLayer: persistence, config: validating },
       );
 
       const first = idempotentFn({ orderId: "order-8", amount: 1 });
@@ -207,7 +223,7 @@ describe("makeIdempotent", () => {
 
     it("accepts the same payload with keys in a different order", async () => {
       const handler = vi.fn().mockResolvedValue("ok");
-      const idempotentFn = makeIdempotent(handler, { persistenceLayer: persistence, config });
+      const idempotentFn = makeIdempotent(handler, { persistenceLayer: persistence, config: validating });
 
       await idempotentFn({ orderId: "order-9", amount: 1, meta: { a: 1, b: 2 } });
       await expect(idempotentFn({ meta: { b: 2, a: 1 }, amount: 1, orderId: "order-9" })).resolves.toBe("ok");
@@ -215,7 +231,7 @@ describe("makeIdempotent", () => {
     });
 
     it("keeps the payload hash on the COMPLETED record", async () => {
-      const idempotentFn = makeIdempotent(async () => "ok", { persistenceLayer: persistence, config });
+      const idempotentFn = makeIdempotent(async () => "ok", { persistenceLayer: persistence, config: validating });
 
       await idempotentFn({ orderId: "order-10" });
 
@@ -232,7 +248,7 @@ describe("makeIdempotent", () => {
         result: "stored",
       });
       const handler = vi.fn().mockResolvedValue("fresh");
-      const idempotentFn = makeIdempotent(handler, { persistenceLayer: persistence, config });
+      const idempotentFn = makeIdempotent(handler, { persistenceLayer: persistence, config: validating });
 
       await expect(idempotentFn({ orderId: "order-11", anything: true })).resolves.toBe("stored");
       expect(handler).not.toHaveBeenCalled();

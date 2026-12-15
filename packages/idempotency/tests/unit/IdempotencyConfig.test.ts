@@ -27,14 +27,14 @@ describe("IdempotencyConfig", () => {
     expect(config.inProgressExpiresAfterSeconds).toBe(300);
   });
 
-  it("defaults payloadValidationEnabled to true", () => {
+  it("defaults payloadValidationEnabled to false", () => {
     const config = new IdempotencyConfig({ eventKeyPath: "id" });
-    expect(config.payloadValidationEnabled).toBe(true);
+    expect(config.payloadValidationEnabled).toBe(false);
   });
 
-  it("payloadValidationEnabled can be set to false", () => {
-    const config = new IdempotencyConfig({ eventKeyPath: "id", payloadValidationEnabled: false });
-    expect(config.payloadValidationEnabled).toBe(false);
+  it("payloadValidationEnabled can be set to true", () => {
+    const config = new IdempotencyConfig({ eventKeyPath: "id", payloadValidationEnabled: true });
+    expect(config.payloadValidationEnabled).toBe(true);
   });
 
   it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])("rejects %s as a lifetime", (seconds) => {
