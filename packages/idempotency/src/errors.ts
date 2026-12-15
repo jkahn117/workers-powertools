@@ -46,3 +46,19 @@ export class IdempotencyInvalidEventError extends Error {
     this.name = "IdempotencyInvalidEventError";
   }
 }
+
+/**
+ * Thrown when an earlier call with this key completed but its result could not be stored, for
+ * example because it was too large for the store or could not be serialised. The function does not
+ * run again until the record expires, after `expiresAfterSeconds`, so do not treat this as a
+ * failure. `summary` is what `resultSummary` returned for the result, if anything was stored.
+ */
+export class IdempotencyResultNotStoredError extends Error {
+  readonly summary: unknown;
+
+  constructor(idempotencyKey: string, summary?: unknown) {
+    super(`Idempotency key "${idempotencyKey}" already completed, but its result was not stored.`);
+    this.name = "IdempotencyResultNotStoredError";
+    this.summary = summary;
+  }
+}

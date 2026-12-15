@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vite-plus/test";
 import { D1PersistenceLayer } from "../../../src/d1";
 import { makeIdempotent, IdempotencyConflictError } from "../../../src/makeIdempotent";
-import { IdempotencyMalformedRecordError } from "../../../src/errors";
+import { IdempotencyMalformedRecordError, IdempotencyResultNotStoredError } from "../../../src/errors";
 import { IdempotencyConfig } from "../../../src/config";
 import { createFakeD1 } from "../fakes";
 
@@ -237,7 +237,7 @@ describe("D1PersistenceLayer", () => {
       expect(handler).toHaveBeenCalledTimes(2);
     });
 
-    it("returns a result it cannot store, such as a BigInt, and keeps the claim", async () => {
+    it("returns a result it cannot store, such as a BigInt, and stores that the call completed", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const handler = vi.fn(async (_event: { id: string }) => ({ amount: 1n }));
       const idempotentFn = makeIdempotent(handler, { persistenceLayer: layer, config });
@@ -245,7 +245,10 @@ describe("D1PersistenceLayer", () => {
       await expect(idempotentFn({ id: "big" })).resolves.toEqual({ amount: 1n });
 
       expect(warn).toHaveBeenCalledOnce();
-      await expect(idempotentFn({ id: "big" })).rejects.toThrow(IdempotencyConflictError);
+      expect(d1.db.prepare("SELECT status, result FROM idempotency_records").all()).toEqual([
+        { status: "COMPLETED_WITHOUT_RESULT", result: null },
+      ]);
+      await expect(idempotentFn({ id: "big" })).rejects.toThrow(IdempotencyResultNotStoredError);
       expect(handler).toHaveBeenCalledOnce();
       warn.mockRestore();
     });

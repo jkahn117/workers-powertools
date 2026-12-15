@@ -5,7 +5,7 @@ import { makeIdempotent, IdempotencyConflictError } from "../../../src/makeIdemp
 import { IdempotencyConfig } from "../../../src/config";
 import { hashPayload } from "../../../src/utils";
 import type { PersistenceLayer } from "../../../src/persistence";
-import { createFakeD1, createFakeKV, settle } from "../fakes";
+import { createFakeD1, createFakeKV, settle, D1_MAX_ROW_BYTES, KV_MAX_VALUE_BYTES } from "../fakes";
 
 /** What a store holds for a key, read past the layer. */
 interface StoredRow {
@@ -16,6 +16,8 @@ interface StoredRow {
 
 interface StoreUnderTest {
   layer: PersistenceLayer;
+  /** A result too large for the store once serialised. */
+  tooLarge: string;
   initialize(): Promise<void>;
   read(key: string): StoredRow | undefined;
 }
@@ -25,6 +27,7 @@ function d1Store(): StoreUnderTest {
   const layer = new D1PersistenceLayer({ binding: d1.binding as unknown as D1Database });
   return {
     layer,
+    tooLarge: "x".repeat(D1_MAX_ROW_BYTES),
     initialize: () => layer.initialize(),
     read(key) {
       const row = d1.db
@@ -48,6 +51,7 @@ function kvStore(): StoreUnderTest {
   const layer = new KVPersistenceLayer({ binding: kv.location() as unknown as KVNamespace });
   return {
     layer,
+    tooLarge: "x".repeat(KV_MAX_VALUE_BYTES),
     initialize: async () => {},
     read(key) {
       const stored = kv.central.get(`idempotency:${key}`);
@@ -157,5 +161,36 @@ describe.each([
     const third = vi.fn(async () => "C");
     await expect(settle(wrap(third)({ id: "slow" }))).resolves.toBe("B");
     expect(third).not.toHaveBeenCalled();
+  });
+
+  it("A finishing with a result too large to store after B completed writes no completion record over B's", async () => {
+    const a = deferred<string>();
+    const { runA } = await startRunAAndOutliveItsClaim(a.promise);
+    await expect(settle(wrap(async () => "B")({ id: "slow" }))).resolves.toBe("B");
+
+    a.resolve(store.tooLarge);
+
+    await expect(settle(runA)).resolves.toBe(store.tooLarge);
+    expect(store.read(key)).toMatchObject({ status: "COMPLETED", result: "B" });
+    await expect(settle(wrap(async () => "C")({ id: "slow" }))).resolves.toBe("B");
+  });
+
+  it("A finishing with a result too large to store while B runs leaves B's claim in place", async () => {
+    const a = deferred<string>();
+    const b = deferred<string>();
+    const { runA, claimA } = await startRunAAndOutliveItsClaim(a.promise);
+    const runB = wrap(() => b.promise)({ id: "slow" });
+    await vi.waitFor(() => expect(store.read(key)?.expiresAt).toBeGreaterThan(claimA));
+    const claimB = store.read(key)!.expiresAt;
+
+    a.resolve(store.tooLarge);
+
+    await expect(settle(runA)).resolves.toBe(store.tooLarge);
+    expect(store.read(key)).toMatchObject({ status: "IN_PROGRESS", expiresAt: claimB });
+    await expect(settle(wrap(async () => "C")({ id: "slow" }))).rejects.toThrow(IdempotencyConflictError);
+
+    b.resolve("B");
+    await expect(settle(runB)).resolves.toBe("B");
+    expect(store.read(key)).toMatchObject({ status: "COMPLETED", result: "B" });
   });
 });

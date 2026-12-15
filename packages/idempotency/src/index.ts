@@ -12,6 +12,7 @@ export {
   IdempotencyInvalidEventError,
   IdempotencyMalformedRecordError,
   IdempotencyPayloadMismatchError,
+  IdempotencyResultNotStoredError,
 } from "./errors";
 export { IdempotencyConfig } from "./config";
 export type { PersistenceLayer, IdempotencyRecord, IdempotencyStatus } from "./persistence";

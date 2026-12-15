@@ -1,8 +1,10 @@
 /**
- * Status of an idempotency record. 0.x also listed `EXPIRED`, which no version of this package
- * writes; the bundled layers still read a stored `EXPIRED` record as absent.
+ * Status of an idempotency record. `COMPLETED_WITHOUT_RESULT` records that the function completed
+ * but its result could not be stored; its `result` holds what `resultSummary` returned, if anything.
+ * 0.x also listed `EXPIRED`, which no version of this package writes; the bundled layers still read
+ * a stored `EXPIRED` record as absent.
  */
-export type IdempotencyStatus = "IN_PROGRESS" | "COMPLETED";
+export type IdempotencyStatus = "IN_PROGRESS" | "COMPLETED" | "COMPLETED_WITHOUT_RESULT";
 
 /**
  * A stored idempotency record.
@@ -20,7 +22,10 @@ export interface IdempotencyRecord {
    */
   expiresAt: number;
 
-  /** Stored result from the first successful execution, after a JSON round trip. */
+  /**
+   * Stored result from the first successful execution, after a JSON round trip. For a
+   * `COMPLETED_WITHOUT_RESULT` record, the summary from `resultSummary` instead.
+   */
   result?: unknown;
 
   /** SHA-256 hash of the event, set when payload validation is on. */
@@ -49,8 +54,8 @@ export interface PersistenceLayer {
   putRecord(record: IdempotencyRecord): Promise<void>;
 
   /**
-   * Replace this call's claim with its outcome (the COMPLETED record with the result), but only
-   * while the stored record is still that claim: `IN_PROGRESS` with `expiresAt` equal to
+   * Replace this call's claim with its outcome (the COMPLETED record with the result, or, when that
+   * write throws, a COMPLETED_WITHOUT_RESULT record), but only while the stored record is still that claim: `IN_PROGRESS` with `expiresAt` equal to
    * `claimExpiresAt`. Returns `false` and changes nothing when the claim has been replaced, which
    * happens when the call outlived `inProgressExpiresAfterSeconds` and another call took the key.
    */

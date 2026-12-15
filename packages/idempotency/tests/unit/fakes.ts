@@ -11,10 +11,16 @@
  * - Concurrent writes to one key: the last write wins. There is no conditional write.
  * - `expirationTtl` below 60 is rejected (the message is the one Miniflare gives).
  * - More than one write to the same key per second is rejected with a 429.
+ * - A value over 25 MiB is rejected with a 413 (https://developers.cloudflare.com/kv/platform/limits/).
+ *   The message is the one Miniflare gives; that the production binding uses the same text is
+ *   unverified. The rejected write does not count against the one-write-per-second limit.
  *
  * D1: statements run on a real SQLite engine (`node:sqlite`). Each statement is atomic, there are
  * no interactive transactions, binding `undefined` is rejected, and `run()` reports
- * `meta.changes`.
+ * `meta.changes`. A statement whose bound values add up to more than D1's 2,000,000-byte row limit
+ * (https://developers.cloudflare.com/d1/platform/limits/) is rejected before it runs; counting
+ * every bound value, including those in the WHERE clause, slightly overstates the row. The message
+ * follows workerd's SQLite error format; that production D1 uses this text is unverified.
  */
 
 import { DatabaseSync } from "node:sqlite";
@@ -44,6 +50,12 @@ export async function settle<T>(promise: Promise<T>): Promise<T> {
 }
 
 const KV_CACHE_TTL_MS = 60_000;
+export const KV_MAX_VALUE_BYTES = 25 * 1024 * 1024;
+export const D1_MAX_ROW_BYTES = 2_000_000;
+
+function byteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
 
 interface StoredValue {
   value: string;
@@ -104,6 +116,10 @@ export function createFakeKV(now: () => number = () => Date.now()) {
         if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 60)) {
           throw new Error(`KV PUT failed: 400 Invalid expiration_ttl of ${ttl}. Expiration TTL must be at least 60.`);
         }
+        const length = byteLength(value);
+        if (length > KV_MAX_VALUE_BYTES) {
+          throw new Error(`KV PUT failed: 413 Value length of ${length} exceeds limit of ${KV_MAX_VALUE_BYTES}.`);
+        }
         recordWrite(key);
         writes.push({ key, expirationTtl: ttl });
         const expiresAt = ttl === undefined ? Number.POSITIVE_INFINITY : now() + ttl * 1000;
@@ -133,6 +149,10 @@ function execute<T>(sql: string, values: Array<unknown>, operation: () => T): T 
     if (value === undefined) {
       throw new Error("D1_TYPE_ERROR: Type 'undefined' not supported for value 'undefined'");
     }
+  }
+  const rowBytes = values.reduce<number>((sum, value) => sum + (typeof value === "string" ? byteLength(value) : 8), 0);
+  if (rowBytes > D1_MAX_ROW_BYTES) {
+    throw new Error("D1_ERROR: string or blob too big: SQLITE_TOOBIG");
   }
   try {
     return operation();
