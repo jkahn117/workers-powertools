@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vite-plus/test";
 import { makeIdempotent, IdempotencyConflictError, IdempotencyPayloadMismatchError } from "../../src/makeIdempotent";
 import { IdempotencyConfig } from "../../src/config";
+import { IdempotencyInvalidEventError } from "../../src/errors";
 import { hashPayload } from "../../src/utils";
 import type { PersistenceLayer, IdempotencyRecord } from "../../src/persistence";
 
@@ -415,6 +416,7 @@ describe("makeIdempotent", () => {
       const handler = vi.fn();
       const idempotentFn = makeIdempotent(handler, { persistenceLayer: persistence, config });
 
+      await expect(idempotentFn({ other: "x" })).rejects.toBeInstanceOf(IdempotencyInvalidEventError);
       await expect(idempotentFn({ other: "x" })).rejects.toThrow(/orderId/);
       expect(handler).not.toHaveBeenCalled();
       expect(persistence.store.size).toBe(0);
@@ -426,6 +428,30 @@ describe("makeIdempotent", () => {
 
       await expect(idempotentFn({ orderId: "" })).rejects.toThrow(/orderId/);
       expect(handler).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a BigInt in the key", { orderId: { n: 1n } }, false],
+      ["a BigInt in the event, with validation on", { orderId: "o", amount: 1n }, true],
+      [
+        "a cycle in the event, with validation on",
+        (() => {
+          const event: Record<string, unknown> = { orderId: "o" };
+          event["self"] = event;
+          return event;
+        })(),
+        true,
+      ],
+    ])("throws IdempotencyInvalidEventError before claiming for %s", async (_label, event, validate) => {
+      const handler = vi.fn();
+      const idempotentFn = makeIdempotent(handler, {
+        persistenceLayer: persistence,
+        config: new IdempotencyConfig({ eventKeyPath: "orderId", payloadValidationEnabled: validate }),
+      });
+
+      await expect(idempotentFn(event)).rejects.toBeInstanceOf(IdempotencyInvalidEventError);
+      expect(handler).not.toHaveBeenCalled();
+      expect(persistence.store.size).toBe(0);
     });
 
     it("does not read inherited properties", async () => {

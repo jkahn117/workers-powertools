@@ -34,3 +34,15 @@ export class IdempotencyMalformedRecordError extends Error {
     this.name = "IdempotencyMalformedRecordError";
   }
 }
+
+/**
+ * Thrown before anything is stored or run when the event cannot give a key or a payload hash: the
+ * value at `eventKeyPath` is missing, `null` or empty, or the key or event cannot be serialised to
+ * JSON (a BigInt or a circular reference). Retrying the same event will not help.
+ */
+export class IdempotencyInvalidEventError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "IdempotencyInvalidEventError";
+  }
+}

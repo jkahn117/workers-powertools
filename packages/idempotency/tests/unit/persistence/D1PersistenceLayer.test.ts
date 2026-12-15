@@ -237,6 +237,19 @@ describe("D1PersistenceLayer", () => {
       expect(handler).toHaveBeenCalledTimes(2);
     });
 
+    it("returns a result it cannot store, such as a BigInt, and keeps the claim", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const handler = vi.fn(async (_event: { id: string }) => ({ amount: 1n }));
+      const idempotentFn = makeIdempotent(handler, { persistenceLayer: layer, config });
+
+      await expect(idempotentFn({ id: "big" })).resolves.toEqual({ amount: 1n });
+
+      expect(warn).toHaveBeenCalledOnce();
+      await expect(idempotentFn({ id: "big" })).rejects.toThrow(IdempotencyConflictError);
+      expect(handler).toHaveBeenCalledOnce();
+      warn.mockRestore();
+    });
+
     it("returns a stored undefined result instead of running again", async () => {
       const handler = vi.fn(async (_event: { id: string }) => {});
       const idempotentFn = makeIdempotent(handler, { persistenceLayer: layer, config });

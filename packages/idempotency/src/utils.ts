@@ -1,3 +1,5 @@
+import { IdempotencyInvalidEventError } from "./errors";
+
 /**
  * Extract the idempotency key from an event using a dot-notation path, reading own properties only.
  * e.g., extractKeyFromEvent({ body: { orderId: "123" } }, "body.orderId") => "123"
@@ -16,7 +18,9 @@ export function extractKeyFromEvent(event: unknown, keyPath: string): string {
   }
 
   if (current === undefined || current === null || current === "") {
-    throw new Error(`Cannot extract idempotency key: path "${keyPath}" is missing, null or empty in the event.`);
+    throw new IdempotencyInvalidEventError(
+      `Cannot extract idempotency key: path "${keyPath}" is missing, null or empty in the event.`,
+    );
   }
 
   return typeof current === "object" ? canonicalJson(current) : String(current);
@@ -24,15 +28,23 @@ export function extractKeyFromEvent(event: unknown, keyPath: string): string {
 
 /**
  * JSON with object keys sorted, so equal payloads built in a different order serialise alike.
+ * Throws `IdempotencyInvalidEventError` for a BigInt or a circular reference.
  */
 export function canonicalJson(value: unknown): string {
-  return String(
-    JSON.stringify(value, (_key, nested: unknown) =>
-      typeof nested === "object" && nested !== null && !Array.isArray(nested)
-        ? Object.fromEntries(Object.entries(nested).sort(([a], [b]) => (a < b ? -1 : 1)))
-        : nested,
-    ),
-  );
+  try {
+    return String(
+      JSON.stringify(value, (_key, nested: unknown) =>
+        typeof nested === "object" && nested !== null && !Array.isArray(nested)
+          ? Object.fromEntries(Object.entries(nested).sort(([a], [b]) => (a < b ? -1 : 1)))
+          : nested,
+      ),
+    );
+  } catch (error) {
+    throw new IdempotencyInvalidEventError(
+      "Idempotency: the event cannot be serialised to JSON; it holds a BigInt or a circular reference.",
+      { cause: error },
+    );
+  }
 }
 
 /**

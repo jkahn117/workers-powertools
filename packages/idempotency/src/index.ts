@@ -7,6 +7,11 @@
  */
 
 export { makeIdempotent } from "./makeIdempotent";
-export { IdempotencyConflictError, IdempotencyMalformedRecordError, IdempotencyPayloadMismatchError } from "./errors";
+export {
+  IdempotencyConflictError,
+  IdempotencyInvalidEventError,
+  IdempotencyMalformedRecordError,
+  IdempotencyPayloadMismatchError,
+} from "./errors";
 export { IdempotencyConfig } from "./config";
 export type { PersistenceLayer, IdempotencyRecord, IdempotencyStatus } from "./persistence";
