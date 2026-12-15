@@ -170,11 +170,13 @@ To unblock a key by hand, for example after `IdempotencyMalformedRecordError`, d
 
 ```bash
 KEY=$(printf %s 'order-123' | shasum -a 256 | cut -d' ' -f1)
-# D1
-npx wrangler d1 execute <DATABASE> --remote --command "DELETE FROM idempotency_records WHERE idempotency_key = '$KEY'"
-# KV, under the layer's keyPrefix
-npx wrangler kv key delete "idempotency:$KEY" --binding IDEMPOTENCY_KV --remote
+# D1, by database ID (`cf d1 list` shows it)
+cf d1 query <DATABASE_ID> --sql "DELETE FROM idempotency_records WHERE idempotency_key = ?" --params "$KEY"
+# KV, under the layer's keyPrefix, by namespace ID (`cf kv namespaces list` shows it)
+cf kv keys delete "idempotency:$KEY" --namespace-id <NAMESPACE_ID>
 ```
+
+Both act on the deployed resources, and `cf kv keys delete` asks for confirmation.
 
 Deleting a record lets the next call run the function again, so check first that the work it stands for did not happen.
 

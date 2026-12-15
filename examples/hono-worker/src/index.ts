@@ -44,7 +44,7 @@ import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
 export interface Env {
   // POWERTOOLS_SERVICE_NAME, POWERTOOLS_LOG_LEVEL, POWERTOOLS_METRICS_NAMESPACE
-  // set as vars in wrangler.jsonc — applied automatically by the middleware.
+  // are text bindings in cloudflare.config.ts — applied automatically by the middleware.
   METRICS: AnalyticsEngineDataset;
   IDEMPOTENCY_KV: KVNamespace;
 }
@@ -71,7 +71,7 @@ class ItemService {
   // In-memory store — replace with KV or D1 in production.
   private readonly store = new Map<string, Item>();
 
-  async list(): Promise<Item[]> {
+  async list(): Promise<Array<Item>> {
     return Array.from(this.store.values());
   }
 

@@ -2,7 +2,8 @@ import type { MetricContext, MetricEntry, MetricsBackend } from "./types";
 
 /**
  * The part of a Basin Pipelines stream binding this backend uses. A typed
- * `Pipeline<Record>` binding from `wrangler types` satisfies it.
+ * `Pipeline<Record>` binding, such as `cf workers types` generates for
+ * `bindings.pipeline<Record>()`, satisfies it.
  */
 export interface PipelineBinding {
   send(records: Array<Record<string, unknown>>): Promise<void>;
@@ -10,7 +11,7 @@ export interface PipelineBinding {
 
 /** Options for `PipelinesBackend`. */
 export interface PipelinesBackendOptions {
-  /** The `pipelines` binding to the stream, such as `env.METRICS_STREAM`. */
+  /** The binding to the stream, such as `env.METRICS_STREAM`. */
   binding: PipelineBinding;
 }
 
@@ -31,7 +32,9 @@ export class PipelinesBackend implements MetricsBackend {
 
   async write(entries: ReadonlyArray<MetricEntry>, context: MetricContext): Promise<void> {
     if (!this.binding) {
-      throw new Error("Pipelines binding is undefined; add a pipelines binding with the stream ID.");
+      throw new Error(
+        "Pipelines binding is undefined; add bindings.pipeline({ streamId }) to the Worker's env in cloudflare.config.ts.",
+      );
     }
     const records = entries.map((entry) => {
       const record: Record<string, unknown> = {

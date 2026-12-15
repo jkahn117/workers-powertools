@@ -43,3 +43,11 @@ Replaced: payload validation on by default, dropped because passing a queue mess
 
 Revisit when: KV gains a conditional write, a user needs a run longer than the in-progress lifetime (consider a lease that the running call extends), keys need namespacing per function or tenant inside one store, or clock skew between isolates matters (compare expiry against the database's clock in SQL).
 Refs: [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [Queues limits](https://developers.cloudflare.com/queues/platform/limits/)
+
+## Tooling: examples and docs use the `cf` CLI with the Vite bundler
+2026-12-16
+
+The examples declare their Worker and bindings in `cloudflare.config.ts`, build through `@cloudflare/vite-plugin` under `cf dev`, `cf build` and `cf deploy`, and test on `@cloudflare/vitest-plugin`, and the docs show `cf` commands, because `cf` is generally available and this path runs on the same `vp`, Vite and Vitest as the packages, so the examples are checked in `pnpm check`. Keeping Wrangler, or `cf` with the Wrangler bundler, was rejected because it meant a second build tool and a second Vitest for two examples. `cf` has no Basin Pipelines setup wizard and no Basin SQL command, so the Pipelines guide creates each resource with `cf pipelines ...` and queries through the Basin SQL REST API; the cost is a Node floor of `^22.23.0 || ^24.22.0 || ^26.12.0` and `vite` and `vitest` overrides that move with `vite-plus`.
+
+Revisit when: `cf` gains a Basin SQL or Pipelines setup command, or the Cloudflare plugins stop supporting the Vite or Vitest that `vite-plus` ships.
+Refs: [cf CLI](https://developers.cloudflare.com/cf/), [Wrangler to cf reference](https://developers.cloudflare.com/cf/wrangler/reference/), [Basin SQL query API](https://developers.cloudflare.com/basin-sql/query-data/#query-via-api)

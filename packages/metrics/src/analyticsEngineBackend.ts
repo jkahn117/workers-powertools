@@ -29,7 +29,9 @@ export class AnalyticsEngineBackend implements MetricsBackend {
 
   write(entries: ReadonlyArray<MetricEntry>, context: MetricContext): void {
     if (!this.binding) {
-      throw new Error("Analytics Engine binding is undefined; add an analytics_engine_datasets binding.");
+      throw new Error(
+        "Analytics Engine binding is undefined; add bindings.analyticsEngineDataset() to the Worker's env in cloudflare.config.ts.",
+      );
     }
     let rejected = 0;
     let firstError: unknown;
