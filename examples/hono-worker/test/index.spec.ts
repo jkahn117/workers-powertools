@@ -43,7 +43,19 @@ describe("Items API", () => {
       expect(response.status).toBe(400);
     });
 
-    it.todo("returns the same response on duplicate Idempotency-Key (after Step 4)");
+    it("returns the same response on duplicate Idempotency-Key", async () => {
+      const send = () =>
+        SELF.fetch("http://example.com/items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Idempotency-Key": "dup-1" },
+          body: JSON.stringify({ name: "Gadget" }),
+        });
+      const first = await send();
+      const second = await send();
+
+      expect(second.status).toBe(201);
+      expect(await second.json()).toEqual(await first.json());
+    });
   });
 
   describe("GET /items/:id", () => {
@@ -68,7 +80,29 @@ describe("Items API", () => {
   });
 
   describe("Idempotency middleware (after Step 4)", () => {
-    it.todo("second POST with same Idempotency-Key returns 200 with stored result");
+    it("does not store a failed POST, so a corrected retry with the same key creates the item", async () => {
+      const send = (body: object) =>
+        SELF.fetch("http://example.com/items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Idempotency-Key": "fix-1" },
+          body: JSON.stringify(body),
+        });
+
+      expect((await send({})).status).toBe(400);
+      expect((await send({ name: "Fixed" })).status).toBe(201);
+    });
+
+    it("returns 422 when the key is reused with a different body", async () => {
+      const send = (name: string) =>
+        SELF.fetch("http://example.com/items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Idempotency-Key": "reuse-1" },
+          body: JSON.stringify({ name }),
+        });
+
+      expect((await send("First")).status).toBe(201);
+      expect((await send("Second")).status).toBe(422);
+    });
     it.todo("second POST with same key while first is in-progress returns 409");
     // Compare: in vanilla-worker this required wrapping the handler manually.
     // Here, it's a single middleware on the POST /items route.

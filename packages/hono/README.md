@@ -114,9 +114,32 @@ The backend is only created once per binding reference — `setBackend()` is ide
 
 ### `injectIdempotency(options)`
 
-Checks idempotency before the handler runs. If a completed record exists, returns the stored response. Concurrent duplicates receive 409 Conflict.
+Runs the downstream handler once per idempotency key, taken from a request header, and replays the stored response to later requests with the same key. It uses [`makeIdempotent`](../idempotency), so the guarantees and limits there apply here, including the weaker guarantee of the KV layer.
 
-Apply per-route to state-mutating endpoints only:
+| Option | Default | Description |
+| --- | --- | --- |
+| `persistenceLayer` | (required) | A KV, D1 or custom `PersistenceLayer`. |
+| `config` | (required) | An `IdempotencyConfig`. Its lifetimes and `payloadValidationEnabled` apply; `eventKeyPath` is ignored, because the key comes from the header. |
+| `headerName` | `"idempotency-key"` | The request header that carries the key. |
+
+What happens to a request:
+
+- **No header, or an empty one:** the handler runs as if the middleware were not there. Nothing is stored.
+- **First request with a key:** the handler runs. A response with a status below 400 is stored: the status, the headers except `Set-Cookie`, and the body, byte for byte. A response of 400 or above, or a thrown error, is not stored and the key is released, so a retry runs the handler again. That includes an error that a custom `onError` turned into a 2xx.
+- **Repeat after success:** the stored response is returned and the handler does not run.
+- **Repeat while the first is still running:** 409 Conflict.
+- **Same key, different request:** with payload validation on (the default), 422 Unprocessable Content when the method, path, query string or body differs from the first request.
+
+These statuses follow the IETF [Idempotency-Key header draft](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header).
+
+Things to know:
+
+- Keys are shared by every route that uses the same persistence layer, and by every caller. A client that sends another client's key with the same request gets that client's stored response. Use unguessable keys, such as UUIDs, and give routes or tenants that must not share keys separate persistence layers (a different `keyPrefix` or `tableName`).
+- With payload validation on, the middleware reads the request body through Hono's body cache. Read it in handlers with `c.req.json()`, `c.req.text()` or `c.req.arrayBuffer()`, not from `c.req.raw`.
+- The whole response body is buffered to store it. Do not use this middleware on streaming routes.
+- Responses stored by 0.x are still replayed until they expire, with only their content type.
+
+Apply it per route, to state-changing endpoints only:
 
 ```typescript
 import { injectIdempotency } from "@workers-powertools/hono";
