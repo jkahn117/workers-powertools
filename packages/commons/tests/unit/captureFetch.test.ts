@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vite-plus/test";
 import { captureFetch } from "../../src/captureFetch";
 
 describe("captureFetch", () => {
@@ -22,7 +22,7 @@ describe("captureFetch", () => {
       correlationId: "req-123",
     });
 
-    const call = vi.mocked(fetch).mock.calls[0];
+    const call = vi.mocked(fetch).mock.calls[0]!;
     const headers = call[1]?.headers as Headers;
     expect(headers.get("x-correlation-id")).toBe("req-123");
     expect(headers.get("x-request-id")).toBe("req-123");
@@ -31,7 +31,7 @@ describe("captureFetch", () => {
   it("does not set correlation headers when correlationId is undefined", async () => {
     await captureFetch("https://api.example.com/data");
 
-    const call = vi.mocked(fetch).mock.calls[0];
+    const call = vi.mocked(fetch).mock.calls[0]!;
     const headers = call[1]?.headers as Headers;
     expect(headers.has("x-correlation-id")).toBe(false);
     expect(headers.has("x-request-id")).toBe(false);
@@ -43,7 +43,7 @@ describe("captureFetch", () => {
       propagationHeaders: { "x-custom": "value" },
     });
 
-    const call = vi.mocked(fetch).mock.calls[0];
+    const call = vi.mocked(fetch).mock.calls[0]!;
     const headers = call[1]?.headers as Headers;
     expect(headers.get("x-custom")).toBe("value");
   });
@@ -53,7 +53,7 @@ describe("captureFetch", () => {
       init: { method: "POST", body: "test" },
     });
 
-    const call = vi.mocked(fetch).mock.calls[0];
+    const call = vi.mocked(fetch).mock.calls[0]!;
     expect(call[1]?.method).toBe("POST");
     expect(call[1]?.body).toBe("test");
   });
@@ -64,7 +64,7 @@ describe("captureFetch", () => {
       init: { headers: { "content-type": "application/json" } },
     });
 
-    const call = vi.mocked(fetch).mock.calls[0];
+    const call = vi.mocked(fetch).mock.calls[0]!;
     const headers = call[1]?.headers as Headers;
     expect(headers.get("content-type")).toBe("application/json");
     expect(headers.get("x-correlation-id")).toBe("req-456");

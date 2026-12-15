@@ -186,14 +186,14 @@ npx wrangler r2 sql query YOUR_WAREHOUSE "
 
 ## Common pitfalls
 
-| Pitfall                                               | What happens                                                     | Fix                                                             |
-| ----------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------- |
-| Using pipeline name instead of stream name in binding | `env.METRICS_PIPELINE is undefined`                              | Use stream name/ID from `wrangler pipelines streams list`       |
-| Missing schema on stream                              | Unstructured stream, all data in `value` column                  | Create stream with `--schema-file schema.json`                  |
-| Schema doesn't match record shape                     | Events silently dropped (HTTP 200, no data in R2)                | Schema fields must match exactly what `PipelinesBackend` writes |
-| Not waiting for roll interval                         | "No data in R2" immediately after sending                        | Wait 10–300 seconds depending on `--roll-interval`              |
-| Modifying pipeline SQL                                | Error: pipelines are immutable                                   | Delete and recreate the pipeline                                |
-| Adding new top-level dimension column                 | Requires schema change → stream recreation → pipeline recreation | Use the `dimensions` JSON field instead                         |
+| Pitfall | What happens | Fix |
+| --- | --- | --- |
+| Using pipeline name instead of stream name in binding | `env.METRICS_PIPELINE is undefined` | Use stream name/ID from `wrangler pipelines streams list` |
+| Missing schema on stream | Unstructured stream, all data in `value` column | Create stream with `--schema-file schema.json` |
+| Schema doesn't match record shape | Events silently dropped (HTTP 200, no data in R2) | Schema fields must match exactly what `PipelinesBackend` writes |
+| Not waiting for roll interval | "No data in R2" immediately after sending | Wait 10–300 seconds depending on `--roll-interval` |
+| Modifying pipeline SQL | Error: pipelines are immutable | Delete and recreate the pipeline |
+| Adding new top-level dimension column | Requires schema change → stream recreation → pipeline recreation | Use the `dimensions` JSON field instead |
 
 ## Checklist
 

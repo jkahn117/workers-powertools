@@ -6,7 +6,7 @@ import type { MetricsBackend, MetricEntry, MetricContext } from "./types";
  * without importing it directly, keeping this package dependency-free.
  */
 export interface PipelineBinding {
-  send(records: Record<string, unknown>[]): Promise<void>;
+  send(records: Array<Record<string, unknown>>): Promise<void>;
 }
 
 /**
@@ -65,7 +65,7 @@ export class PipelinesBackend implements MetricsBackend {
     this.binding = options.binding;
   }
 
-  async write(entries: MetricEntry[], context: MetricContext): Promise<void> {
+  async write(entries: Array<MetricEntry>, context: MetricContext): Promise<void> {
     if (!this.binding || entries.length === 0) {
       return;
     }
@@ -74,7 +74,7 @@ export class PipelinesBackend implements MetricsBackend {
     await this.binding.send(records);
   }
 
-  writeSync(entries: MetricEntry[], context: MetricContext): void {
+  writeSync(entries: Array<MetricEntry>, context: MetricContext): void {
     if (!this.binding || entries.length === 0) {
       return;
     }
@@ -86,10 +86,7 @@ export class PipelinesBackend implements MetricsBackend {
     void this.binding.send(records);
   }
 
-  private buildRecords(
-    entries: MetricEntry[],
-    context: MetricContext,
-  ): Record<string, unknown>[] {
+  private buildRecords(entries: Array<MetricEntry>, context: MetricContext): Array<Record<string, unknown>> {
     return entries.map((entry) => {
       const record: Record<string, unknown> = {
         namespace: context.namespace,

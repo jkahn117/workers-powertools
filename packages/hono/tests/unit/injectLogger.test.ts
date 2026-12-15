@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { routePath } from "hono/route";
@@ -7,15 +7,24 @@ import type { LoggerVariables } from "../../src/logger";
 
 type Event = Record<string, unknown>;
 
-let events: Event[];
-let warnings: string[];
+// Hono's default onError also calls console.error with the Error itself.
+const isEvent = (line: unknown): line is string => typeof line === "string" && line.startsWith("{");
+
+// A request whose `cf` object carries a few keys, as on Workers.
+const withCf = (): Request => {
+  const request = new Request("http://localhost/ok");
+  Object.defineProperty(request, "cf", {
+    value: { colo: "ORD", country: "US", asn: 1 },
+  });
+  return request;
+};
+
+let events: Array<Event>;
+let warnings: Array<string>;
 
 beforeEach(() => {
   events = [];
   warnings = [];
-  // Hono's default onError also calls console.error with the Error itself.
-  const isEvent = (line: unknown): line is string =>
-    typeof line === "string" && line.startsWith("{");
   const push = (line: unknown): void => {
     if (isEvent(line)) {
       events.push(JSON.parse(line) as Event);
@@ -40,8 +49,8 @@ function createApp() {
   return app;
 }
 
-function messagesOf(event: Event): string[][] {
-  return (event["requestLogs"] as { level: string; message: string }[]).map((record) => [
+function messagesOf(event: Event): Array<Array<string>> {
+  return (event["requestLogs"] as Array<{ level: string; message: string }>).map((record) => [
     record.level,
     record.message,
   ]);
@@ -88,7 +97,7 @@ describe("injectLogger (Hono middleware)", () => {
     await responseA;
 
     expect(events).toHaveLength(2);
-    const [eventB, eventA] = events;
+    const [eventB, eventA] = events as [Event, Event];
     expect(eventB).toMatchObject({
       level: "info",
       message: "B is fast",
@@ -125,7 +134,7 @@ describe("injectLogger (Hono middleware)", () => {
       };
       const app = new Hono();
       app.use(probe);
-      app.use("/admin/*", (c) => c.text("Unauthorized", 401));
+      app.use("/admin/*", async (c) => c.text("Unauthorized", 401));
       app.get("/items/:id", (c) => c.text("ok"));
       app.get("/admin/users", (c) => c.text("never reached"));
 
@@ -178,7 +187,7 @@ describe("injectLogger (Hono middleware)", () => {
 
     it("reports the middleware's route when it returns early before a matched handler", async () => {
       const app = createApp();
-      app.use("/admin/*", (c) => c.text("Unauthorized", 401));
+      app.use("/admin/*", async (c) => c.text("Unauthorized", 401));
       app.get("/admin/users", (c) => c.text("never reached"));
       await app.request("/admin/users");
       await app.request("/admin/unknown");
@@ -190,7 +199,7 @@ describe("injectLogger (Hono middleware)", () => {
 
     it("omits route when a global middleware returns early", async () => {
       const app = createApp();
-      app.use((c) => c.text("Unauthorized", 401));
+      app.use(async (c) => c.text("Unauthorized", 401));
       app.get("/items/:id", (c) => c.text("never reached"));
       await app.request("/items/1");
       const event = onlyEvent();
@@ -305,7 +314,7 @@ describe("injectLogger (Hono middleware)", () => {
       status: 200,
     });
     expect(
-      (event["requestLogs"] as { level: string; message: string }[]).map((record) => [
+      (event["requestLogs"] as Array<{ level: string; message: string }>).map((record) => [
         record.level,
         record.message,
       ]),
@@ -475,7 +484,7 @@ describe("injectLogger (Hono middleware)", () => {
 
     it("on an early return", async () => {
       const app = createApp();
-      app.use("/private/*", (c) => c.text("Forbidden", 403));
+      app.use("/private/*", async (c) => c.text("Forbidden", 403));
       app.get("/private/data", (c) => c.text("never reached"));
       await app.request("/private/data");
       expect(onlyEvent()).toMatchObject({ status: 403 });
@@ -571,13 +580,6 @@ describe("injectLogger (Hono middleware)", () => {
     });
 
     it("includes request.cf keys only when opted in", async () => {
-      const withCf = (): Request => {
-        const request = new Request("http://localhost/ok");
-        Object.defineProperty(request, "cf", {
-          value: { colo: "ORD", country: "US", asn: 1 },
-        });
-        return request;
-      };
       const plain = createApp();
       plain.get("/ok", (c) => c.text("ok"));
       await plain.request(withCf());

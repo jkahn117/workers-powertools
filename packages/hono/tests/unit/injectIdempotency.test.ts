@@ -1,4 +1,4 @@
-import { describe, it } from "vitest";
+import { describe, it } from "vite-plus/test";
 
 describe("injectIdempotency (Hono middleware)", () => {
   it.todo("passes through normally when no idempotency-key header is present");

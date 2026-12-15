@@ -83,26 +83,16 @@ class ItemService {
 
 const service = new ItemService();
 
-const createItemIdempotent = makeIdempotent(
-  (event: CreateItemEvent) => service.create(event),
-  {
-    get persistenceLayer() {
-      if (!persistenceLayer)
-        throw new Error("Idempotency persistence layer not initialised");
-      return persistenceLayer;
-    },
-    config: idempotencyConfig,
+const createItemIdempotent = makeIdempotent((event: CreateItemEvent) => service.create(event), {
+  get persistenceLayer() {
+    if (!persistenceLayer) throw new Error("Idempotency persistence layer not initialised");
+    return persistenceLayer;
   },
-);
+  config: idempotencyConfig,
+});
 
 /** Manual routing. Each branch sets the route template and its outcome on `log`. */
-async function route(
-  request: Request,
-  method: string,
-  path: string,
-  env: Env,
-  log: Logger,
-): Promise<Response> {
+async function route(request: Request, method: string, path: string, env: Env, log: Logger): Promise<Response> {
   if (method === "GET" && path === "/items") {
     log.setRoute("/items");
     const items = await service.list();

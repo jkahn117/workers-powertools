@@ -1,10 +1,6 @@
 import { createMiddleware } from "hono/factory";
 import { createLogger } from "@workers-powertools/logger";
-import type {
-  CreateLoggerOptions,
-  ErrorDetails,
-  Logger,
-} from "@workers-powertools/logger";
+import type { CreateLoggerOptions, ErrorDetails, Logger } from "@workers-powertools/logger";
 import { executionContextOf, handlerRoutePath, traceRoutes } from "./context";
 
 /**
@@ -43,14 +39,14 @@ export function injectLogger(options: InjectLoggerOptions = {}) {
     const log = createLogger({
       ...options,
       request: c.req.raw,
-      env: c.env as object | undefined,
+      env: typeof c.env === "object" && c.env !== null ? c.env : undefined,
       ctx: executionContextOf(c),
     });
 
     // Remember the error details the handler last recorded, so an error it
     // records and then rethrows is not recorded a second time.
     let recorded: ErrorDetails | undefined;
-    const recordError = log.error;
+    const recordError = log.error.bind(log);
     log.error = (message, details) => {
       const { error, why, fix, link } = details ?? {};
       if (error !== undefined || why || fix || link) {
@@ -70,7 +66,10 @@ export function injectLogger(options: InjectLoggerOptions = {}) {
         handled !== undefined &&
         (error === handled ||
           (!(handled instanceof Error) &&
-            (error as Error | undefined)?.cause === handled));
+            typeof error === "object" &&
+            error !== null &&
+            "cause" in error &&
+            error.cause === handled));
       if (!log.emitted && !same) {
         log.error(error instanceof Error ? error.message || error.name : String(error), {
           ...recorded,

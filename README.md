@@ -6,18 +6,18 @@ A developer toolkit for observability and reliability best practices for Cloudfl
 
 ### Core
 
-| Package                                                     | Description                                                                                                             | npm                                     |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| [`@workers-powertools/logger`](./packages/logger)           | Request-scoped wide-event logger: one JSON line per request with route, status, duration and the handler's outcome | `npm i @workers-powertools/logger`      |
-| [`@workers-powertools/metrics`](./packages/metrics)         | Named business metrics via Cloudflare Pipelines with per-call dimensions, correlation IDs, and non-blocking flush       | `npm i @workers-powertools/metrics`     |
-| [`@workers-powertools/idempotency`](./packages/idempotency) | Exactly-once execution with pluggable persistence (KV, D1) for webhooks, queue consumers, and payment flows             | `npm i @workers-powertools/idempotency` |
-| [`@workers-powertools/commons`](./packages/commons)         | Shared types and helpers used by the metrics package                                                                    | `npm i @workers-powertools/commons`     |
+| Package | Description | npm |
+| --- | --- | --- |
+| [`@workers-powertools/logger`](./packages/logger) | Request-scoped wide-event logger: one JSON line per request with route, status, duration and the handler's outcome | `npm i @workers-powertools/logger` |
+| [`@workers-powertools/metrics`](./packages/metrics) | Named business metrics via Cloudflare Pipelines with per-call dimensions, correlation IDs, and non-blocking flush | `npm i @workers-powertools/metrics` |
+| [`@workers-powertools/idempotency`](./packages/idempotency) | Exactly-once execution with pluggable persistence (KV, D1) for webhooks, queue consumers, and payment flows | `npm i @workers-powertools/idempotency` |
+| [`@workers-powertools/commons`](./packages/commons) | Shared types and helpers used by the metrics package | `npm i @workers-powertools/commons` |
 
 ### Framework Adapters
 
-| Package                                                           | Description                                                                                          | npm                                        |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| [`@workers-powertools/hono`](./packages/hono)                     | Hono middleware for logger, metrics, and idempotency — one package for all Hono integrations | `npm i @workers-powertools/hono`           |
+| Package | Description | npm |
+| --- | --- | --- |
+| [`@workers-powertools/hono`](./packages/hono) | Hono middleware for logger, metrics, and idempotency — one package for all Hono integrations | `npm i @workers-powertools/hono` |
 
 ## Removed packages
 
@@ -168,12 +168,13 @@ export class SlideBuilder extends DurableObject {
 ```
 
 > **Which mode to use:**
-> | Context | Mode | Call |
-> |---|---|---|
-> | Worker fetch handler | Buffered (default) | `ctx.waitUntil(metrics.flush())` |
-> | DO RPC with `this.ctx` available | Buffered | `this.ctx.waitUntil(metrics.flush())` |
-> | DO RPC without ctx | Buffered | `metrics.flushSync()` |
-> | DO alarm / queue consumer | Auto-flush | `autoFlush: true`, no flush call needed |
+>
+> | Context                          | Mode               | Call                                    |
+> | -------------------------------- | ------------------ | --------------------------------------- |
+> | Worker fetch handler             | Buffered (default) | `ctx.waitUntil(metrics.flush())`        |
+> | DO RPC with `this.ctx` available | Buffered           | `this.ctx.waitUntil(metrics.flush())`   |
+> | DO RPC without ctx               | Buffered           | `metrics.flushSync()`                   |
+> | DO alarm / queue consumer        | Auto-flush         | `autoFlush: true`, no flush call needed |
 
 ### Idempotency
 
@@ -478,12 +479,12 @@ Workers exports OpenTelemetry-compatible traces and logs to any OTLP/HTTP endpoi
 
 **Platform recommendations:**
 
-| Platform                                             | Best for                                                                     | Free tier             |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------- |
-| [Honeycomb](https://honeycomb.io)                    | Wide event querying, BubbleUp anomaly detection, best DX for structured logs | 20M events/month      |
-| [Axiom](https://axiom.co)                            | Fast ingestion, excellent Workers integration, low cost at scale             | 500GB/month           |
-| [Grafana Cloud](https://grafana.com/products/cloud/) | Full OSS stack (Loki + Tempo + Grafana), self-hostable                       | 50GB logs/month       |
-| [Sentry](https://sentry.io)                          | Error tracking + performance in one tool                                     | 5K transactions/month |
+| Platform | Best for | Free tier |
+| --- | --- | --- |
+| [Honeycomb](https://honeycomb.io) | Wide event querying, BubbleUp anomaly detection, best DX for structured logs | 20M events/month |
+| [Axiom](https://axiom.co) | Fast ingestion, excellent Workers integration, low cost at scale | 500GB/month |
+| [Grafana Cloud](https://grafana.com/products/cloud/) | Full OSS stack (Loki + Tempo + Grafana), self-hostable | 50GB logs/month |
+| [Sentry](https://sentry.io) | Error tracking + performance in one tool | 5K transactions/month |
 
 With an OTLP destination you get a proper trace waterfall showing:
 
@@ -521,7 +522,7 @@ Useful for: monthly error rate reports, billing analytics keyed on business even
 
 ### Prerequisites
 
-- Node.js >= 20
+- Node.js 22.18 or later on 22.x, 24.11 or later on 24.x, or 26 and later (the versions Vite+ supports)
 - pnpm >= 10
 
 ### Setup
@@ -533,13 +534,14 @@ pnpm install
 ### Commands
 
 ```bash
-pnpm build        # Build all packages (via Turborepo)
-pnpm test         # Run tests across all packages
-pnpm lint         # Lint all packages
-pnpm format       # Format source files with Prettier
-pnpm format:check # Check formatting without writing
-pnpm typecheck    # Run TypeScript type checking
-pnpm clean        # Remove all build artifacts
+pnpm check         # Build, then format check, lint, typecheck and tests
+pnpm build         # Build all packages with vp pack, in dependency order
+pnpm test          # Build, then run the package tests
+pnpm format        # Format the repository with vp fmt
+pnpm lint          # Lint with vp lint
+pnpm size          # Check each package against its gzipped size budget
+pnpm check-exports # Check that every exports-map path exists in dist
+pnpm clean         # Remove all build artifacts
 ```
 
 ### Project Structure
@@ -555,11 +557,9 @@ workers-powertools/
 ├── examples/
 │   ├── vanilla-worker/    # Plain Workers example (no framework)
 │   └── hono-worker/       # Hono example with middleware adapters
-├── turbo.json             # Turborepo task config
+├── vite.config.ts         # Vite+ format and lint config (each package has its own for pack and test)
 ├── pnpm-workspace.yaml    # pnpm workspace definition
-├── tsconfig.base.json     # Shared TypeScript config
-├── eslint.config.mjs      # ESLint flat config
-└── vitest.workspace.ts    # Vitest workspace config
+└── tsconfig.base.json     # Shared TypeScript config
 ```
 
 ### Adding a Changeset

@@ -11,11 +11,7 @@ export class IdempotencyConfig {
   /** Whether to validate that the payload hash matches on cache hits. */
   readonly payloadValidationEnabled: boolean;
 
-  constructor(options: {
-    eventKeyPath: string;
-    expiresAfterSeconds?: number;
-    payloadValidationEnabled?: boolean;
-  }) {
+  constructor(options: { eventKeyPath: string; expiresAfterSeconds?: number; payloadValidationEnabled?: boolean }) {
     this.eventKeyPath = options.eventKeyPath;
     this.expiresAfterSeconds = options.expiresAfterSeconds ?? 3600;
     this.payloadValidationEnabled = options.payloadValidationEnabled ?? false;

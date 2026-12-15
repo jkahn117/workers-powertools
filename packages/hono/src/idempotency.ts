@@ -86,13 +86,10 @@ export function injectIdempotency(options: InjectIdempotencyOptions) {
       // IdempotencyConflictError means a duplicate request is
       // already in progress — return 409 Conflict.
       if (error instanceof Error && error.name === "IdempotencyConflictError") {
-        c.res = new Response(
-          JSON.stringify({ error: "Request is already being processed" }),
-          {
-            status: 409,
-            headers: { "content-type": "application/json" },
-          },
-        );
+        c.res = new Response(JSON.stringify({ error: "Request is already being processed" }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        });
         return;
       }
       throw error;

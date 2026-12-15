@@ -45,6 +45,9 @@ export class KVPersistenceLayer implements PersistenceLayer {
       return undefined;
     }
 
+    // Records are written by this layer and read back unvalidated; validating them belongs to
+    // the idempotency correctness work in docs/later.md.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     const record = JSON.parse(raw) as IdempotencyRecord;
 
     if (record.expiresAt < Date.now()) {
@@ -63,6 +66,9 @@ export class KVPersistenceLayer implements PersistenceLayer {
     // consistency delay (not eliminable without conditional writes).
     const existing = await this.binding.get(key);
     if (existing) {
+      // Records are written by this layer and read back unvalidated; validating them belongs to
+      // the idempotency correctness work in docs/later.md.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
       const parsed = JSON.parse(existing) as IdempotencyRecord;
       if (parsed.expiresAt >= Date.now()) {
         throw new IdempotencyConflictError(record.idempotencyKey);
@@ -79,11 +85,7 @@ export class KVPersistenceLayer implements PersistenceLayer {
   async updateRecord(record: IdempotencyRecord): Promise<void> {
     const ttlSeconds = Math.max(1, Math.ceil((record.expiresAt - Date.now()) / 1000));
 
-    await this.binding.put(
-      this.buildKey(record.idempotencyKey),
-      JSON.stringify(record),
-      { expirationTtl: ttlSeconds },
-    );
+    await this.binding.put(this.buildKey(record.idempotencyKey), JSON.stringify(record), { expirationTtl: ttlSeconds });
   }
 
   async deleteRecord(idempotencyKey: string): Promise<void> {

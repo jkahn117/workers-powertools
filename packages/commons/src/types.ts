@@ -46,7 +46,7 @@ export interface CorrelationIdConfig {
    * Checked in order; first non-empty value wins.
    * @default ["x-request-id", "x-correlation-id", "cf-ray"]
    */
-  headerNames?: string[];
+  headerNames?: Array<string>;
 
   /**
    * Whether to generate a correlation ID if none is found in headers.

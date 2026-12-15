@@ -11,7 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: [20, 22]
+        # Vite+ supports Node ^22.18.0 || ^24.11.0 || >=26.0.0.
+        node-version: [22, 24]
 
     steps:
       - uses: actions/checkout@v4
@@ -26,23 +27,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build
-        run: pnpm build
+      # Builds the packages, then runs format check, lint, typecheck and tests.
+      - name: Check
+        run: pnpm check
 
       - name: Check bundle sizes
         run: pnpm size
 
       - name: Check exports map integrity
         run: pnpm check-exports
-
-      - name: Lint
-        run: pnpm lint
-
-      - name: Format check
-        run: pnpm format:check
-
-      - name: Type check
-        run: pnpm typecheck
-
-      - name: Test
-        run: pnpm test

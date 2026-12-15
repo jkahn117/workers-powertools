@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vite-plus/test";
 import { makeIdempotent, IdempotencyConflictError } from "../../src/makeIdempotent";
 import { IdempotencyConfig } from "../../src/config";
 import type { PersistenceLayer, IdempotencyRecord } from "../../src/persistence";
@@ -12,7 +12,9 @@ function makeMemoryLayer(): PersistenceLayer & {
     store,
     async getRecord(key) {
       const record = store.get(key);
-      if (!record || record.expiresAt < Date.now()) return undefined;
+      if (!record || record.expiresAt < Date.now()) {
+        return undefined;
+      }
       return record;
     },
     async putRecord(record) {
@@ -98,9 +100,7 @@ describe("makeIdempotent", () => {
     await expect(idempotentFn({ orderId: "order-4" })).rejects.toThrow("fail");
 
     // Record should be gone so the function can be retried
-    const _record = await persistence.getRecord(
-      /* we don't know the hashed key, so check the store is empty */ "",
-    );
+    await persistence.getRecord(/* we don't know the hashed key, so check the store is empty */ "");
     expect(persistence.store.size).toBe(0);
   });
 

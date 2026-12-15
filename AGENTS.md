@@ -1,105 +1,47 @@
-# AGENTS Guidelines for this Repository
+# workers-powertools
 
-## Project Overview
+Observability and reliability libraries for Cloudflare Workers: a request-scoped wide-event logger, business metrics, idempotency, and Hono middleware for each, published as `@workers-powertools/*`.
 
-A developer toolkit to implement observability and reliability best practices for Cloudflare Workers.
+## Read first
 
-## Coding Style
+- `VISION.md`: what this project is for and what it refuses to become. Test scope against its "aligns when" and "resisted when" lines.
+- `docs/later.md`: the current slice (`Now:`) and parked work.
 
-- TypeScript strict mode
-- Only use spaces for indentation
-- Double quotes; semicolons on all lines
-- Backticks for template literals
-- Utilize comments to clearly and concisely explain
-- Only use pnpm for package management
+## Commands
 
-## TypeScript Conventions
+- `pnpm check`: the full check. It builds the packages, then runs format check, lint, typecheck and tests. Run it before calling work done.
+- `pnpm size` and `pnpm check-exports` run after a build; CI runs both after `pnpm check`.
+- Tests and type-aware lint resolve workspace packages through their `dist/`, so build first. `pnpm check` and `pnpm test` do.
+- The examples are outside `pnpm check`. They test on Vitest 4 with `@cloudflare/vitest-pool-workers`, which does not support the Vitest 5 that Vite+ ships: `pnpm --filter hono-worker test`.
 
-### Types and Interfaces
+## Layout
 
-- Use interface for data models, type for unions/helpers
-- Prefix input types with Create or Update
-- Avoid using any except in specific cases (see Code Quality section below)
+- The root `vite.config.ts` holds format and lint settings. Each package's `vite.config.ts` holds its `pack` entries and `test` config. A new subpath export needs an entry there and in the package's `exports` map.
 
-### Type Imports
+## Constraints
 
-- Always use explicit type imports
+- Core packages (`logger`, `metrics`, `idempotency`, `commons`) have zero external runtime dependencies. A workspace package may depend on another (only `metrics` uses `commons`); any other `dependencies` entry needs a written reason. `devDependencies` and `peerDependencies` are exempt.
+- Framework adapters such as `hono` take the framework and the core packages as `peerDependencies`, never `dependencies`.
+- Check a dependency's own tree before adding it; transitive bloat counts.
+- Each package has a gzipped size budget, checked by `pnpm size` on each export plus the chunks it imports. Justify any change that grows a package by more than 10%. The logger's main entry also stays at or under 2 KB, which is why its `pack.minify` removes whitespace.
 
-### Naming Conventions
+  | Package       | Budget |
+  | ------------- | ------ |
+  | `commons`     | 2 KB   |
+  | `logger`      | 6 KB   |
+  | `metrics`     | 4 KB   |
+  | `idempotency` | 6 KB   |
+  | `hono`        | 4 KB   |
 
-#### Variables and Functions
+- When a package changes, update its `README.md` and add a changeset (`pnpm changeset`).
+- Use pnpm only.
 
-- camelCase for variables, functions, and parameters
-- SCREAMING_SNAKE_CASE for constants (if any)
+## Toolchain
 
-#### Files
+- Vite+ (`vp`) runs format, lint, typecheck, tests, and the library build (`vp pack`). Configuration lives in `vite.config.ts`; lint rules come from `@cloudflare/oxlint-config`.
+- Upgrade `vite-plus` and `@cloudflare/oxlint-config` together; the preset's peer range names the `vite-plus` versions it supports.
+- Don't install `oxlint` or `oxfmt` directly. Vite+ ships its own copies, and a second copy crashes `vp`.
 
-- camelCase for utilities: utils.ts
+## Decisions
 
-## Bundle Size
-
-Workers are extremely sensitive to bundle size — cold start cost, CPU time limits, and the 1MB compressed bundle ceiling all make this a hard constraint, not a soft preference.
-
-### Rules
-
-- **Zero external runtime dependencies in core packages.** Every `dependency` entry in a core package `package.json` (`logger`, `metrics`, `idempotency`, `commons`) must be justified with an explicit comment explaining why it cannot be avoided. `devDependencies` and `peerDependencies` are exempt.
-- **Framework adapter packages** (`hono`, etc.) may depend on the framework itself as a `peerDependency` only — never as a bundled `dependency`.
-- **No transitive bloat.** Before adding any dependency, check its own dependency tree. A package that pulls in 20 transitive dependencies is not acceptable even if the package itself is small.
-- **Bundle size is a first-class metric.** Every package must have its gzipped ESM output size tracked. If a change increases any package's gzipped size by more than 10%, it must be explicitly justified in the PR.
-- **Prefer minimal changes over framework-heavy rewrites.**
-
-### Enforcement
-
-Add a size check script to CI that fails if any package exceeds its budget:
-
-| Package                              | Gzipped size budget |
-| ------------------------------------ | ------------------- |
-| `@workers-powertools/commons`        | 2 KB                |
-| `@workers-powertools/logger`         | 6 KB                |
-| `@workers-powertools/metrics`        | 4 KB                |
-| `@workers-powertools/idempotency`    | 6 KB                |
-| `@workers-powertools/hono`           | 4 KB                |
-
-These budgets are initial estimates and should be tightened once baseline measurements are established.
-
-Current baseline (post-implementation, for reference):
-
-| Package                              | Gzipped (actual) |
-| ------------------------------------ | ---------------- |
-| `@workers-powertools/commons`        | 843 B            |
-| `@workers-powertools/logger`         | 1.9 KB           |
-| `@workers-powertools/metrics`        | 2.0 KB           |
-| `@workers-powertools/idempotency`    | 383 B            |
-| `@workers-powertools/hono`           | 176 B            |
-
-The `hono` figure is the `dist/index.js` entry, which only re-exports chunks. The logger middleware bundled with its chunks and `@workers-powertools/logger`, `hono` external, is 2.9 KB gzipped (1.1 KB with the logger external as well). The logger's `dist/index.js` is whitespace-minified (`minifyWhitespace` in its `tsup.config.ts`) to stay within its 2 KB target.
-
-### Checking Bundle Size
-
-To check the gzipped output size of a package after building:
-
-```bash
-# From repo root — build first, then check all package budgets
-pnpm build
-pnpm size
-
-# Or measure manually:
-pnpm build
-find packages/*/dist -name "*.js" | xargs gzip -c | wc -c
-# Or per-package:
-gzip -c packages/logger/dist/index.js | wc -c
-```
-
-## Keep Dependencies in Sync
-
-If you add or update dependencies remember to:
-
-- Update the appropriate lockfile (pnpm-lock.yaml).
-
-Following these practices ensures that the agent-assisted development workflow stays fast and dependable.
-
-## Keep Up-to-Date
-
-Whenever you make a change to the repo or a package, always:
-
-- Update the package README.md so that it stays accurate as the project evolves
+Before changing an area, read its entries in `docs/decisions.md`.

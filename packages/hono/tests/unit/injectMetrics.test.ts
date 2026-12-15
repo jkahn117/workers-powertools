@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
-import { Metrics, MetricUnit } from "@workers-powertools/metrics";
+import { describe, it, expect, vi } from "vite-plus/test";
+import { Metrics } from "@workers-powertools/metrics";
 import { PipelinesBackend } from "@workers-powertools/metrics/pipelines";
 import type { PipelineBinding } from "@workers-powertools/metrics/pipelines";
 import { injectMetrics } from "../../src/metrics";
@@ -13,29 +13,20 @@ function makeExecutionCtx() {
 }
 
 /** Use app.fetch() so Hono receives a real ExecutionContext. */
-async function fetchWithCtx(
-  app: Hono,
-  path: string,
-  env: Record<string, unknown>,
-  ctx = makeExecutionCtx(),
-) {
+async function fetchWithCtx(app: Hono, path: string, env: Record<string, unknown>, ctx = makeExecutionCtx()) {
   const req = new Request(`http://localhost${path}`);
-  const res = await app.fetch(
-    req,
-    env,
-    ctx as unknown as Parameters<typeof app.fetch>[2],
-  );
+  const res = await app.fetch(req, env, ctx as unknown as Parameters<typeof app.fetch>[2]);
   return { res, ctx };
 }
 
 describe("injectMetrics (Hono middleware)", () => {
   it("records request_duration and request_count with route, method, status dimensions", async () => {
-    const written: { name: string; dimensions: Record<string, string> }[] = [];
+    const written: Array<{ name: string; dimensions: Record<string, string> }> = [];
     const backend = {
-      async write(entries: { name: string; dimensions: Record<string, string> }[]) {
+      async write(entries: Array<{ name: string; dimensions: Record<string, string> }>) {
         written.push(...entries);
       },
-      writeSync(entries: { name: string; dimensions: Record<string, string> }[]) {
+      writeSync(entries: Array<{ name: string; dimensions: Record<string, string> }>) {
         written.push(...entries);
       },
     };
@@ -83,9 +74,9 @@ describe("injectMetrics (Hono middleware)", () => {
   });
 
   it("resolves backend from env.METRICS_PIPELINE when no factory provided", async () => {
-    const sent: unknown[] = [];
+    const sent: Array<unknown> = [];
     const fakeBinding = {
-      send: vi.fn(async (records: unknown[]) => {
+      send: vi.fn(async (records: Array<unknown>) => {
         sent.push(...records);
       }),
     };
@@ -140,9 +131,9 @@ describe("injectMetrics (Hono middleware)", () => {
   });
 
   it("works under app.request() with no ExecutionContext, awaiting the flush", async () => {
-    const written: { name: string; dimensions: Record<string, string> }[] = [];
+    const written: Array<{ name: string; dimensions: Record<string, string> }> = [];
     const backend = {
-      async write(entries: { name: string; dimensions: Record<string, string> }[]) {
+      async write(entries: Array<{ name: string; dimensions: Record<string, string> }>) {
         written.push(...entries);
       },
       writeSync() {},
@@ -161,9 +152,9 @@ describe("injectMetrics (Hono middleware)", () => {
     await app.request("/nope");
 
     expect(response.status).toBe(200);
-    const routes = written
-      .filter((entry) => entry.name === "request_count")
-      .map((entry) => [entry.dimensions["route"], entry.dimensions["status"]]);
+    const routes = written.flatMap((entry) =>
+      entry.name === "request_count" ? [[entry.dimensions["route"], entry.dimensions["status"]]] : [],
+    );
     // Unmatched requests report the global middleware's wildcard, not the raw path.
     expect(routes).toEqual([
       ["/items/:id", "200"],
@@ -172,7 +163,7 @@ describe("injectMetrics (Hono middleware)", () => {
   });
 
   it("reports the route whose handler answered, as injectLogger does", async () => {
-    const written: { name: string; dimensions: Record<string, string> }[] = [];
+    const written: Array<{ name: string; dimensions: Record<string, string> }> = [];
     const backend = {
       async write(entries: typeof written) {
         written.push(...entries);
@@ -193,9 +184,7 @@ describe("injectMetrics (Hono middleware)", () => {
     await app.request("/items/1");
     await app.request("/elsewhere");
 
-    const routes = written
-      .filter((entry) => entry.name === "request_count")
-      .map((entry) => entry.dimensions["route"]);
+    const routes = written.flatMap((entry) => (entry.name === "request_count" ? [entry.dimensions["route"]] : []));
     expect(routes).toEqual(["/items/:id", "/*"]);
   });
 });

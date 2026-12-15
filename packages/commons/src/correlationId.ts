@@ -6,10 +6,7 @@ const DEFAULT_HEADER_NAMES = ["x-request-id", "x-correlation-id", "cf-ray"];
  * Extract a correlation ID from request headers, falling back
  * to auto-generation if configured.
  */
-export function extractCorrelationId(
-  request: Request,
-  config?: CorrelationIdConfig,
-): string {
+export function extractCorrelationId(request: Request, config?: CorrelationIdConfig): string {
   const headerNames = config?.headerNames ?? DEFAULT_HEADER_NAMES;
   const generateIfMissing = config?.generateIfMissing ?? true;
 

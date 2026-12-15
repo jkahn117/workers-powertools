@@ -17,11 +17,9 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "vp pack",
     "clean": "rm -rf dist",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "lint": "eslint src/"
+    "test": "vp test"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:"

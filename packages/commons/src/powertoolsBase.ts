@@ -28,6 +28,9 @@ export abstract class PowertoolsBase {
     }
 
     if (envValue !== undefined && envValue !== "") {
+      // Without a parser the caller's T is string; typing that with overloads would change
+      // this protected signature.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion, quality/no-chained-type-assertions
       return parser ? parser(envValue) : (envValue as unknown as T);
     }
 

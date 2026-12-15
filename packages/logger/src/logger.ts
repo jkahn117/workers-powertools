@@ -4,11 +4,12 @@ import type {
   Fields,
   Logger,
   LogLevel,
+  LogLevelFloor,
   LogRecord,
   TracingContext,
 } from "./types";
 
-const SEVERITY: Record<string, number> = {
+const SEVERITY: Record<LogLevelFloor, number> = {
   debug: 10,
   info: 20,
   warn: 30,
@@ -56,7 +57,7 @@ function isPlainObject(value: unknown): value is Fields {
  * leak into the event. Arrays and other values are kept by reference.
  * A plain object nested inside itself is cut at the repeat with "[Circular]".
  */
-function merge(target: Fields, source: Fields, parents: unknown[] = []): void {
+function merge(target: Fields, source: Fields, parents: Array<unknown> = []): void {
   parents.push(source);
   for (const key of Object.keys(source)) {
     // A parsed payload can carry "__proto__"; assigning it would swap the prototype.
@@ -90,9 +91,13 @@ function scalars(source: Fields): Fields {
   return picked;
 }
 
-function parseFloor(value: unknown): string | undefined {
+function isFloor(level: string): level is LogLevelFloor {
+  return Object.hasOwn(SEVERITY, level);
+}
+
+function parseFloor(value: unknown): LogLevelFloor | undefined {
   const level = typeof value === "string" ? value.toLowerCase() : "";
-  return Object.hasOwn(SEVERITY, level) ? level : undefined;
+  return isFloor(level) ? level : undefined;
 }
 
 function readTraceId(ctx: TracingContext | undefined): string | undefined {
@@ -106,10 +111,7 @@ function readTraceId(ctx: TracingContext | undefined): string | undefined {
   }
 }
 
-function pickCf(
-  request: Request | undefined,
-  keys: readonly string[] | undefined,
-): Fields | undefined {
+function pickCf(request: Request | undefined, keys: ReadonlyArray<string> | undefined): Fields | undefined {
   const source = (request as { cf?: Fields } | undefined)?.cf;
   if (!source || !keys) {
     return undefined;
@@ -139,35 +141,29 @@ function normaliseError(error: unknown): Fields {
  */
 export function createLogger(options: CreateLoggerOptions = {}): Logger {
   const { request, sampleRate = 1 } = options;
+  // `env` is typed `object` in the public options; only two string keys are read from it.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const env = (options.env ?? {}) as Fields;
   const startedAt = Date.now();
-  const floor =
-    SEVERITY[
-      parseFloor(options.level) ?? parseFloor(env["POWERTOOLS_LOG_LEVEL"]) ?? "info"
-    ]!;
+  const floor = SEVERITY[parseFloor(options.level) ?? parseFloor(env["POWERTOOLS_LOG_LEVEL"]) ?? "info"];
   const envService = env["POWERTOOLS_SERVICE_NAME"];
   const headers = request?.headers;
+  const method = request?.method;
+  const path = request ? new URL(request.url).pathname : undefined;
 
   // Values derived from the inputs. Fields set by the caller override them.
   const context: Fields = {
-    service:
-      options.service ||
-      (typeof envService === "string" && envService) ||
-      "service_undefined",
-    requestId:
-      options.requestId ||
-      headers?.get("x-request-id") ||
-      headers?.get("cf-ray") ||
-      crypto.randomUUID(),
-    traceId: readTraceId(options.ctx as TracingContext | undefined),
+    service: options.service || (typeof envService === "string" && envService) || "service_undefined",
+    requestId: options.requestId || headers?.get("x-request-id") || headers?.get("cf-ray") || crypto.randomUUID(),
+    traceId: readTraceId(options.ctx),
     operation: options.operation,
-    method: request?.method,
-    path: request ? new URL(request.url).pathname : undefined,
+    method,
+    path,
     cf: pickCf(request, options.cf),
   };
 
   const fields: Fields = {};
-  const records: LogRecord[] = [];
+  const records: Array<LogRecord> = [];
   let level: LogLevel = "info";
   let message: string | undefined;
   let emitted = false;
@@ -183,7 +179,7 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
   }
 
   function record(recordLevel: LogLevel, text: string, extra?: Fields): boolean {
-    if (sealed() || (recordLevel === "debug" && floor > SEVERITY["debug"]!)) {
+    if (sealed() || (recordLevel === "debug" && floor > SEVERITY["debug"])) {
       return false;
     }
     records.push({
@@ -192,7 +188,7 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
       timestamp: new Date().toISOString(),
     });
     // Debug never decides the outcome; otherwise the most severe, most recent call wins.
-    if (recordLevel !== "debug" && SEVERITY[recordLevel]! >= SEVERITY[level]!) {
+    if (recordLevel !== "debug" && SEVERITY[recordLevel] >= SEVERITY[level]) {
       level = recordLevel;
       message = text;
     }
@@ -244,10 +240,7 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
       }
       emitted = true;
       // Sampling is decided here so an error recorded late in the request is never dropped.
-      if (
-        SEVERITY[level]! < floor ||
-        (level !== "error" && sampleRate < 1 && Math.random() >= sampleRate)
-      ) {
+      if (SEVERITY[level] < floor || (level !== "error" && sampleRate < 1 && Math.random() >= sampleRate)) {
         return;
       }
 
@@ -258,9 +251,7 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
           level,
           message:
             message ??
-            (context["method"]
-              ? `${context["method"] as string} ${typeof route === "string" ? route : (context["path"] as string)}`
-              : (context["operation"] ?? "event")),
+            (method ? `${method} ${typeof route === "string" ? route : path}` : (context["operation"] ?? "event")),
           timestamp: new Date(startedAt).toISOString(),
           durationMs: Date.now() - startedAt,
           requestLogs: records.length > 1 ? records : undefined,
@@ -297,7 +288,9 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
         line = JSON.stringify(event);
       } catch (error) {
         const fallback = scalars(build());
+        // A thrown value can be anything; `.message` is read only when it is there.
         fallback["logError"] =
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
           `${step} failed: ${(error as Error)?.message ?? "unknown error"}`;
         try {
           options.redact?.(fallback);

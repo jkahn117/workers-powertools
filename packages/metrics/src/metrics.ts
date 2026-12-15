@@ -36,7 +36,7 @@ import type { MetricUnit } from "./units";
 export class Metrics extends PowertoolsBase {
   private readonly namespace: string;
   private readonly defaultDimensions: Record<string, string>;
-  private readonly entries: MetricEntry[] = [];
+  private readonly entries: Array<MetricEntry> = [];
   private readonly autoFlush: boolean;
   private backend: MetricsBackend | undefined;
   private correlationId: string | undefined;
@@ -47,9 +47,9 @@ export class Metrics extends PowertoolsBase {
     this.namespace = this.resolveConfig(
       config?.namespace,
       typeof globalThis !== "undefined"
-        ? ((globalThis as Record<string, unknown>)["POWERTOOLS_METRICS_NAMESPACE"] as
-            | string
-            | undefined)
+        ? // A namespace a deployment sets as a global; passed through as it is.
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+          ((globalThis as Record<string, unknown>)["POWERTOOLS_METRICS_NAMESPACE"] as string | undefined)
         : undefined,
       "default_namespace",
     );
@@ -77,12 +77,13 @@ export class Metrics extends PowertoolsBase {
    * metrics.setBackend(new AnalyticsEngineBackend({ binding: env.ANALYTICS }));
    */
   setBackend(backend: MetricsBackend): void {
+    const current = this.backend;
     if (
-      this.backend &&
-      typeof (this.backend as unknown as Record<string, unknown>)["binding"] ===
-        "object" &&
-      (this.backend as unknown as Record<string, unknown>)["binding"] ===
-        (backend as unknown as Record<string, unknown>)["binding"]
+      current &&
+      "binding" in current &&
+      typeof current.binding === "object" &&
+      "binding" in backend &&
+      current.binding === backend.binding
     ) {
       return;
     }
@@ -118,12 +119,7 @@ export class Metrics extends PowertoolsBase {
    * metrics.addMetric("orderLatency", MetricUnit.Milliseconds, 142, { route: "/orders" });
    * metrics.addMetric("itemCreated", MetricUnit.Count, 1);
    */
-  addMetric(
-    name: string,
-    unit: MetricUnit,
-    value: number,
-    dimensions?: Record<string, string>,
-  ): void {
+  addMetric(name: string, unit: MetricUnit, value: number, dimensions?: Record<string, string>): void {
     const entry: MetricEntry = {
       name,
       unit,
@@ -152,7 +148,8 @@ export class Metrics extends PowertoolsBase {
    * No-op when no entries are buffered.
    */
   async flush(): Promise<void> {
-    if (!this.assertBackend()) {
+    const backend = this.requireBackend();
+    if (!backend) {
       return;
     }
 
@@ -164,7 +161,7 @@ export class Metrics extends PowertoolsBase {
     const context = this.buildContext();
     this.clearEntries();
 
-    await this.backend!.write(toWrite, context);
+    await backend.write(toWrite, context);
   }
 
   /**
@@ -178,7 +175,8 @@ export class Metrics extends PowertoolsBase {
    * No-op when no entries are buffered.
    */
   flushSync(): void {
-    if (!this.assertBackend()) {
+    const backend = this.requireBackend();
+    if (!backend) {
       return;
     }
 
@@ -190,14 +188,15 @@ export class Metrics extends PowertoolsBase {
     const context = this.buildContext();
     this.clearEntries();
 
-    this.backend!.writeSync(toWrite, context);
+    backend.writeSync(toWrite, context);
   }
 
   private writeSingle(entry: MetricEntry): void {
-    if (!this.assertBackend()) {
+    const backend = this.requireBackend();
+    if (!backend) {
       return;
     }
-    this.backend!.writeSync([entry], this.buildContext());
+    backend.writeSync([entry], this.buildContext());
   }
 
   private buildContext(): MetricContext {
@@ -218,13 +217,14 @@ export class Metrics extends PowertoolsBase {
     this.correlationId = undefined;
   }
 
-  private assertBackend(): boolean {
+  // Returns the backend, or warns and returns undefined when none is set.
+  private requireBackend(): MetricsBackend | undefined {
     if (!this.backend) {
       console.warn(
         "[Metrics] No backend configured. Call setBackend() with a PipelinesBackend or AnalyticsEngineBackend before flushing.",
       );
-      return false;
+      return undefined;
     }
-    return true;
+    return this.backend;
   }
 }

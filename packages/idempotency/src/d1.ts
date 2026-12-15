@@ -63,6 +63,9 @@ export class D1PersistenceLayer implements PersistenceLayer {
 
     return {
       idempotencyKey: row.idempotency_key,
+      // Records are written by this layer and read back unvalidated; validating them belongs to
+      // the idempotency correctness work in docs/later.md.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
       status: row.status as IdempotencyRecord["status"],
       expiresAt: row.expires_at,
       result: row.result ? JSON.parse(row.result) : undefined,
@@ -116,9 +119,6 @@ export class D1PersistenceLayer implements PersistenceLayer {
   }
 
   async deleteRecord(idempotencyKey: string): Promise<void> {
-    await this.binding
-      .prepare(`DELETE FROM ${this.tableName} WHERE idempotency_key = ?`)
-      .bind(idempotencyKey)
-      .run();
+    await this.binding.prepare(`DELETE FROM ${this.tableName} WHERE idempotency_key = ?`).bind(idempotencyKey).run();
   }
 }

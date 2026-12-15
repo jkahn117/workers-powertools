@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createLogger } from "../../src/index";
 import type { TracingContext } from "../../src/index";
 
@@ -7,8 +7,8 @@ interface Output {
   event: Record<string, unknown>;
 }
 
-let output: Output[];
-let warnings: string[];
+let output: Array<Output>;
+let warnings: Array<string>;
 
 beforeEach(() => {
   output = [];
@@ -40,6 +40,28 @@ function onlyEvent(): Record<string, unknown> {
 
 function request(path = "/items/1", headers: Record<string, string> = {}): Request {
   return new Request(`https://example.com${path}?q=1`, { method: "POST", headers });
+}
+
+// A request whose `cf` object carries a few keys, as on Workers.
+function withCf(): Request {
+  const req = request("/");
+  Object.defineProperty(req, "cf", {
+    value: { colo: "ORD", country: "US", asn: 13_335, tlsVersion: "TLSv1.3" },
+  });
+  return req;
+}
+
+// A logger with a warning and a route recorded, for the "never throws" tests.
+function failingLogger(redact?: (event: Record<string, unknown>) => void) {
+  const log = createLogger({
+    service: "svc",
+    requestId: "r1",
+    request: request("/items/1"),
+    redact,
+  });
+  log.setRoute("/items/:id");
+  log.warn("Slow checkout");
+  return log;
 }
 
 describe("createLogger", () => {
@@ -140,9 +162,7 @@ describe("createLogger", () => {
 
     it("ignores a __proto__ key", () => {
       const log = createLogger({ requestId: "r" });
-      log.set(
-        JSON.parse(`{"__proto__":{"polluted":true},"ok":1}`) as Record<string, unknown>,
-      );
+      log.set(JSON.parse(`{"__proto__":{"polluted":true},"ok":1}`) as Record<string, unknown>);
       log.emit();
       expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
       expect(onlyEvent()["ok"]).toBe(1);
@@ -180,10 +200,7 @@ describe("createLogger", () => {
     it("falls back to the operation, then to 'event'", () => {
       createLogger({ operation: "processBatch" }).emit();
       createLogger({}).emit();
-      expect(output.map((line) => line.event["message"])).toEqual([
-        "processBatch",
-        "event",
-      ]);
+      expect(output.map((line) => line.event["message"])).toEqual(["processBatch", "event"]);
     });
 
     it("emits the most severe level and its most recent message", () => {
@@ -198,7 +215,7 @@ describe("createLogger", () => {
       expect(event["level"]).toBe("warn");
       expect(event["message"]).toBe("second warn");
       expect(
-        (event["requestLogs"] as { level: string; message: string }[]).map((record) => [
+        (event["requestLogs"] as Array<{ level: string; message: string }>).map((record) => [
           record.level,
           record.message,
         ]),
@@ -251,9 +268,10 @@ describe("createLogger", () => {
       expect(event["level"]).toBe("info");
       expect(event["message"]).toBe("handled");
       expect(event["key"]).toBe("k");
-      expect(
-        (event["requestLogs"] as { level: string }[]).map((record) => record.level),
-      ).toEqual(["info", "debug"]);
+      expect((event["requestLogs"] as Array<{ level: string }>).map((record) => record.level)).toEqual([
+        "info",
+        "debug",
+      ]);
     });
   });
 
@@ -481,13 +499,6 @@ describe("createLogger", () => {
     });
 
     it("omits cf by default and includes only requested keys", () => {
-      const withCf = (): Request => {
-        const req = request("/");
-        Object.defineProperty(req, "cf", {
-          value: { colo: "ORD", country: "US", asn: 13335, tlsVersion: "TLSv1.3" },
-        });
-        return req;
-      };
       createLogger({ request: withCf() }).emit();
       createLogger({ request: withCf(), cf: ["colo", "country", "missing"] }).emit();
       expect("cf" in output[0]!.event).toBe(false);
@@ -498,11 +509,7 @@ describe("createLogger", () => {
       createLogger({ service: "opt", env: { POWERTOOLS_SERVICE_NAME: "env" } }).emit();
       createLogger({ env: { POWERTOOLS_SERVICE_NAME: "env" } }).emit();
       createLogger({}).emit();
-      expect(output.map((line) => line.event["service"])).toEqual([
-        "opt",
-        "env",
-        "service_undefined",
-      ]);
+      expect(output.map((line) => line.event["service"])).toEqual(["opt", "env", "service_undefined"]);
     });
   });
 
@@ -517,18 +524,6 @@ describe("createLogger", () => {
       route: "/items/:id",
       status: 200,
     };
-
-    function failingLogger(redact?: (event: Record<string, unknown>) => void) {
-      const log = createLogger({
-        service: "svc",
-        requestId: "r1",
-        request: request("/items/1"),
-        redact,
-      });
-      log.setRoute("/items/:id");
-      log.warn("Slow checkout");
-      return log;
-    }
 
     it("writes a fallback line when a field cannot be serialised (BigInt)", () => {
       const log = failingLogger();
@@ -582,10 +577,7 @@ describe("createLogger", () => {
               throw new Error("cannot redact arrays");
             }
           }
-          event["message"] = String(event["message"]).replace(
-            "jane@example.com",
-            "[EMAIL]",
-          );
+          event["message"] = String(event["message"]).replace("jane@example.com", "[EMAIL]");
         },
       });
       log.set({ list: [1] });
