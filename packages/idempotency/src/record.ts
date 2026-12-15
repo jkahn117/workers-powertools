@@ -1,9 +1,8 @@
+import { IdempotencyMalformedRecordError } from "./errors";
 import type { IdempotencyRecord } from "./persistence";
 
 export function malformedRecordError(idempotencyKey: string): Error {
-  return new Error(
-    `Idempotency record for key "${idempotencyKey}" is malformed. The key stays blocked until the record expires or is deleted.`,
-  );
+  return new IdempotencyMalformedRecordError(idempotencyKey);
 }
 
 /**

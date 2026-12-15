@@ -19,3 +19,18 @@ export class IdempotencyPayloadMismatchError extends Error {
     this.name = "IdempotencyPayloadMismatchError";
   }
 }
+
+/**
+ * Thrown when a live stored record cannot be read. The key stays blocked until the record expires
+ * or, if its expiry cannot be read either, until it is deleted, because an unreadable record may
+ * stand for work that already ran. A storage outage throws the store's own error instead.
+ */
+export class IdempotencyMalformedRecordError extends Error {
+  constructor(idempotencyKey: string, options?: ErrorOptions) {
+    super(
+      `Idempotency record for key "${idempotencyKey}" is malformed. The key stays blocked until the record expires or is deleted.`,
+      options,
+    );
+    this.name = "IdempotencyMalformedRecordError";
+  }
+}

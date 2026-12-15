@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vite-plus/test";
 import type { Mock } from "vite-plus/test";
 import { Hono } from "hono";
-import { IdempotencyConfig, IdempotencyConflictError } from "@workers-powertools/idempotency";
+import {
+  IdempotencyConfig,
+  IdempotencyConflictError,
+  IdempotencyMalformedRecordError,
+} from "@workers-powertools/idempotency";
 import type { IdempotencyRecord, PersistenceLayer } from "@workers-powertools/idempotency";
 import { injectIdempotency } from "../../src/idempotency";
 
@@ -368,6 +372,50 @@ describe("injectIdempotency (Hono middleware)", () => {
     const response = await post(app, "/orders", "k14", JSON.stringify({ amount: 7 }));
 
     expect(await response.json()).toEqual({ amount: 7 });
+  });
+
+  it("answers 500 with its own message, without running the handler, when the stored record is malformed", async () => {
+    persistenceLayer.getRecord = async (key) => {
+      throw new IdempotencyMalformedRecordError(key);
+    };
+    app.post("/orders", (c) => {
+      handler();
+      return c.json({ ok: true }, 201);
+    });
+
+    const response = await post(app, "/orders", "k22");
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "The stored record for this idempotency key cannot be read" });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("answers the same 500 when a stored response cannot be rebuilt", async () => {
+    const idempotencyKey = await sha256Hex("k23");
+    persistenceLayer.store.set(idempotencyKey, {
+      idempotencyKey,
+      status: "COMPLETED",
+      expiresAt: Date.now() + 60_000,
+      result: { unexpected: true },
+    });
+    app.post("/orders", (c) => c.json({ ok: true }, 201));
+
+    const response = await post(app, "/orders", "k23");
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "The stored record for this idempotency key cannot be read" });
+  });
+
+  it("leaves a storage outage to the app's error handling", async () => {
+    persistenceLayer.getRecord = async () => {
+      throw new Error("D1_ERROR: network connection lost");
+    };
+    app.onError((_error, c) => c.text("outage", 503));
+    app.post("/orders", (c) => c.json({ ok: true }, 201));
+
+    const response = await post(app, "/orders", "k24");
+
+    expect(response.status).toBe(503);
   });
 
   it("uses a custom header name when provided via options", async () => {

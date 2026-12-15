@@ -1,5 +1,5 @@
 import { createMiddleware } from "hono/factory";
-import { makeIdempotent, IdempotencyConfig } from "@workers-powertools/idempotency";
+import { makeIdempotent, IdempotencyConfig, IdempotencyMalformedRecordError } from "@workers-powertools/idempotency";
 import type { PersistenceLayer } from "@workers-powertools/idempotency";
 
 /**
@@ -175,7 +175,12 @@ export function injectIdempotency(options: InjectIdempotencyOptions) {
     try {
       const stored = await idempotentHandler(event);
       if (!handlerRan) {
-        c.res = toResponse(stored);
+        try {
+          c.res = toResponse(stored);
+        } catch (error) {
+          // Includes a body that is not base64 or a status Response rejects.
+          throw new IdempotencyMalformedRecordError(idempotencyKey, { cause: error });
+        }
       }
     } catch (error) {
       if (error === notStored) {
@@ -188,6 +193,11 @@ export function injectIdempotency(options: InjectIdempotencyOptions) {
       }
       if (name === "IdempotencyPayloadMismatchError") {
         c.res = c.json({ error: "This idempotency key was already used with a different request" }, 422);
+        return;
+      }
+      if (name === "IdempotencyMalformedRecordError") {
+        // The handler may already have run for this key, so it does not run again.
+        c.res = c.json({ error: "The stored record for this idempotency key cannot be read" }, 500);
         return;
       }
       throw error;

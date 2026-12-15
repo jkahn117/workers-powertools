@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vite-plus/test";
 import { D1PersistenceLayer } from "../../../src/d1";
 import { makeIdempotent, IdempotencyConflictError } from "../../../src/makeIdempotent";
+import { IdempotencyMalformedRecordError } from "../../../src/errors";
 import { IdempotencyConfig } from "../../../src/config";
 import { createFakeD1 } from "../fakes";
 
@@ -8,7 +9,7 @@ describe("D1PersistenceLayer", () => {
   let d1: ReturnType<typeof createFakeD1>;
   let layer: D1PersistenceLayer;
 
-  function insertRow(key: string, status: string, expiresAt: number, result: string | null = null) {
+  function insertRow(key: string, status: string, expiresAt: number | string, result: string | null = null) {
     d1.db
       .prepare("INSERT INTO idempotency_records (idempotency_key, status, expires_at, result) VALUES (?, ?, ?, ?)")
       .run(key, status, expiresAt, result);
@@ -176,16 +177,26 @@ describe("D1PersistenceLayer", () => {
   });
 
   describe("malformed records", () => {
-    it("getRecord throws on a live record with an unknown status", async () => {
+    it("getRecord throws IdempotencyMalformedRecordError on a live record with an unknown status", async () => {
       insertRow("k", "DONE", Date.now() + 60_000);
 
-      await expect(layer.getRecord("k")).rejects.toThrow(/malformed/);
+      await expect(layer.getRecord("k")).rejects.toBeInstanceOf(IdempotencyMalformedRecordError);
     });
 
-    it("getRecord throws on a live record whose result is not JSON", async () => {
+    it("getRecord throws IdempotencyMalformedRecordError on a live record whose result is not JSON", async () => {
       insertRow("k", "COMPLETED", Date.now() + 60_000, "{oops");
 
-      await expect(layer.getRecord("k")).rejects.toThrow(/malformed/);
+      await expect(layer.getRecord("k")).rejects.toBeInstanceOf(IdempotencyMalformedRecordError);
+    });
+
+    it("keeps a row whose expires_at is not a number blocked until it is deleted", async () => {
+      insertRow("k", "COMPLETED", "soon", '"done"');
+      vi.setSystemTime(Date.now() + 10 * 365 * 86_400_000);
+
+      await expect(layer.getRecord("k")).rejects.toBeInstanceOf(IdempotencyMalformedRecordError);
+      await expect(
+        layer.putRecord({ idempotencyKey: "k", status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 }),
+      ).rejects.toThrow(IdempotencyConflictError);
     });
 
     it("treats a malformed record whose expiresAt has passed as absent", async () => {

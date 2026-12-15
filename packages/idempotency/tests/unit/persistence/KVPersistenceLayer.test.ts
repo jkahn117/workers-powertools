@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vite-plus/test";
 import { KVPersistenceLayer } from "../../../src/kv";
 import { makeIdempotent, IdempotencyConflictError } from "../../../src/makeIdempotent";
+import { IdempotencyMalformedRecordError } from "../../../src/errors";
 import { IdempotencyConfig } from "../../../src/config";
 import { hashPayload } from "../../../src/utils";
 import { createFakeKV, settle } from "../fakes";
@@ -202,10 +203,10 @@ describe("KVPersistenceLayer", () => {
     ])("getRecord throws on a live record with %s", async (_label, raw) => {
       kv.central.set("idempotency:bad", { value: raw, expiresAt: Number.POSITIVE_INFINITY });
 
-      await expect(layer.getRecord("bad")).rejects.toThrow(/malformed/);
+      await expect(layer.getRecord("bad")).rejects.toBeInstanceOf(IdempotencyMalformedRecordError);
       await expect(
         layer.putRecord({ idempotencyKey: "bad", status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 }),
-      ).rejects.toThrow(/malformed/);
+      ).rejects.toBeInstanceOf(IdempotencyMalformedRecordError);
     });
 
     it("treats a malformed record whose expiresAt has passed as absent", async () => {
