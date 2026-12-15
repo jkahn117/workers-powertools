@@ -166,6 +166,10 @@ describe("injectIdempotency (Hono middleware)", () => {
 
     const duplicate = await post(app, "/orders", "k5");
     expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toEqual({
+      error: "A request with this idempotency key is already being processed",
+      code: "idempotency_in_progress",
+    });
 
     release();
     expect((await first).status).toBe(200);
@@ -251,6 +255,10 @@ describe("injectIdempotency (Hono middleware)", () => {
     const reuse = await post(app, "/orders", "k11", JSON.stringify({ amount: 2 }));
 
     expect(reuse.status).toBe(422);
+    expect(await reuse.json()).toEqual({
+      error: "This idempotency key was already used with a different request",
+      code: "idempotency_request_mismatch",
+    });
     expect(handler).toHaveBeenCalledOnce();
   });
 
@@ -395,7 +403,10 @@ describe("injectIdempotency (Hono middleware)", () => {
     const response = await post(app, "/orders", "k22");
 
     expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "The stored record for this idempotency key cannot be read" });
+    expect(await response.json()).toEqual({
+      error: "The stored record for this idempotency key cannot be read",
+      code: "idempotency_record_unreadable",
+    });
     expect(handler).not.toHaveBeenCalled();
   });
 
@@ -412,7 +423,10 @@ describe("injectIdempotency (Hono middleware)", () => {
     const response = await post(app, "/orders", "k23");
 
     expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "The stored record for this idempotency key cannot be read" });
+    expect(await response.json()).toEqual({
+      error: "The stored record for this idempotency key cannot be read",
+      code: "idempotency_record_unreadable",
+    });
   });
 
   it("leaves a storage outage to the app's error handling", async () => {
@@ -448,6 +462,7 @@ describe("injectIdempotency (Hono middleware)", () => {
     const large = "x".repeat(maxRecordBytes);
     const notStored = {
       error: "A request with this idempotency key already completed, but its response was not stored",
+      code: "idempotency_response_not_stored",
     };
     let limited: ReturnType<typeof makeMemoryLayer>;
     let limitedApp: Hono;
@@ -525,7 +540,10 @@ describe("injectIdempotency (Hono middleware)", () => {
       const retry = await post(limitedApp, "/orders", "big");
 
       expect(retry.status).toBe(409);
-      expect(await retry.json()).toEqual({ error: "A request with this idempotency key is already being processed" });
+      expect(await retry.json()).toEqual({
+        error: "A request with this idempotency key is already being processed",
+        code: "idempotency_in_progress",
+      });
       expect([...limited.store.values()][0]?.status).toBe("IN_PROGRESS");
       expect(handler).toHaveBeenCalledOnce();
     });

@@ -153,19 +153,30 @@ What happens to a request:
 - **No header, or an empty one:** the handler runs as if the middleware were not there. Nothing is stored.
 - **First request with a key:** the handler runs. A response with a status below 400 is stored: the status, the headers except `Set-Cookie`, and the body, byte for byte. A response of 400 or above, or a thrown error, is not stored and the key is released, so a retry runs the handler again. That includes an error that a custom `onError` turned into a 2xx.
 - **Repeat after success:** the stored response is returned and the handler does not run.
-- **Repeat while the first is still running:** 409 Conflict, whatever the body.
-- **Repeat after a response too large to store:** 409 Conflict with `{"error": "A request with this idempotency key already completed, but its response was not stored"}`, and the first response's `Location` header if it had one. The handler does not run again until `expiresAfterSeconds` has passed. The request succeeded, so the client should not treat this as a failure; it can fetch the resource at `Location`.
-- **Same key, different request:** with payload validation on (the default), 422 Unprocessable Content when the method, path, query string or body differs from the first request's.
-- **Stored record that cannot be read:** 500 with `{"error": "The stored record for this idempotency key cannot be read"}`, and the handler does not run, because it may already have run for this key. The key stays blocked until the record expires or is deleted; see [removing a stored record](../idempotency#removing-a-stored-record). A storage outage is not caught: it reaches your `onError`.
+- **Repeat while the first is still running:** 409 Conflict with the code `idempotency_in_progress`, whatever the body.
+- **Repeat after a response that was not stored:** 409 Conflict with the code `idempotency_response_not_stored`, and the first response's `Location` header if it had one. This happens when the response was too large to store, or when storing it failed twice for another reason, such as a storage outage. The handler does not run again until `expiresAfterSeconds` has passed. The request succeeded, so the client should not treat this as a failure; it can fetch the resource at `Location`.
+- **Same key, different request:** with payload validation on (the default), 422 Unprocessable Content with the code `idempotency_request_mismatch` when the method, path, query string or body differs from the first request's.
+- **Stored record that cannot be read:** 500 with the code `idempotency_record_unreadable`, and the handler does not run, because it may already have run for this key. The key stays blocked until the record expires or is deleted; see [removing a stored record](../idempotency#removing-a-stored-record). A storage outage is not caught: it reaches your `onError`.
 
-These statuses follow the IETF [Idempotency-Key header draft](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header), except the 500 and the 409 for a response that was not stored, which the draft does not cover. That 409 has its own message because the draft's 409 means the first request is still running, and replaying the first status with an empty body would look like a complete response.
+The middleware's own answers are JSON with a human-readable `error` and a machine-readable `code`, for example `{"error": "A request with this idempotency key is already being processed", "code": "idempotency_in_progress"}`. The codes are part of the API and do not change within a major version; the messages may. Branch on `code`:
+
+| Status | `code` | What the client should do |
+| --- | --- | --- |
+| 409 | `idempotency_in_progress` | Retry later with the same key. |
+| 409 | `idempotency_response_not_stored` | Stop retrying: the request succeeded, only its response was not kept. Fetch the resource at `Location` if there is one. |
+| 422 | `idempotency_request_mismatch` | Do not retry; send the new request with a new key. |
+| 500 | `idempotency_record_unreadable` | Retrying with this key gets the same answer until the record expires or an operator removes it. |
+
+These statuses follow the IETF [Idempotency-Key header draft](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header), except the 500 and the 409 for a response that was not stored, which the draft does not cover. That 409 has its own code because the draft's 409 means the first request is still running, and replaying the first status with an empty body would look like a complete response. A client that follows the draft retries on any 409, so it must check `code` to stop on `idempotency_response_not_stored`.
+
+Set `expiresAfterSeconds` above the longest time a client, or a webhook sender, keeps retrying one request. A retry that arrives after the record expires runs the handler again.
 
 Things to know:
 
 - Keys are shared by every route that uses the same persistence layer, and by every caller. A client that sends another client's key with the same request gets that client's stored response. Use unguessable keys, such as UUIDs, and give routes or tenants that must not share keys separate persistence layers (a different `keyPrefix` or `tableName`).
 - With payload validation on, the middleware reads the request body from a clone of `c.req.raw` to hash it, so the body is buffered in memory. Handlers can still read it any way, including `c.req.raw.json()`.
 - The whole response body is buffered to store it. Do not use this middleware on streaming routes.
-- The stored body is base64, which adds a third. With D1's 2,000,000-byte row limit that leaves room for a body of about 1.5 MB with its headers; with KV's 25 MiB value limit, about 18 MiB. When the response cannot be stored, it is still returned to the client, and its status and headers are stored without the body, so retries get the 409 above instead of running the handler again. Only if that also fails, which means storage is unavailable, do retries get the in-progress 409 until `inProgressExpiresAfterSeconds` passes, and then the handler runs again. Keep responses on these routes small, for example an ID and a status, or return the large part from a separate `GET`.
+- The stored body is base64, which adds a third. With D1's 2,000,000-byte row limit that leaves room for a body of about 1.5 MB with its headers; with KV's 25 MiB value limit, about 18 MiB. When the response cannot be stored, it is still returned to the client, and its status and headers are stored without the body, so retries get the `idempotency_response_not_stored` 409 instead of running the handler again. A failed write is tried once more first, but a response whose write fails twice, for any reason including a storage outage, gets the same record, and retries get that 409 until `expiresAfterSeconds` passes even if the response would have fit. Only if the record cannot be written either do retries get the in-progress 409 until `inProgressExpiresAfterSeconds` passes, and then the handler runs again. Keep responses on these routes small, for example an ID and a status, or return the large part from a separate `GET`.
 - Responses stored by 0.x are still replayed until they expire, with only their content type.
 
 Apply it per route, to state-changing endpoints only:
