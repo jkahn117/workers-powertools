@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vite-plus/test";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vite-plus/test";
 import type { Mock } from "vite-plus/test";
 import { Hono } from "hono";
 import { IdempotencyConfig, IdempotencyConflictError } from "@workers-powertools/idempotency";
@@ -42,7 +42,10 @@ function makeMemoryLayer(): PersistenceLayer & { store: Map<string, IdempotencyR
   };
 }
 
-const config = new IdempotencyConfig({ eventKeyPath: "$", expiresAfterSeconds: 3600 });
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 function post(
   app: Hono,
@@ -67,7 +70,11 @@ describe("injectIdempotency (Hono middleware)", () => {
     persistenceLayer = makeMemoryLayer();
     handler = vi.fn<() => void>();
     app = new Hono();
-    app.use(injectIdempotency({ persistenceLayer, config }));
+    app.use(injectIdempotency({ persistenceLayer }));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("passes through without storing anything when no idempotency-key header is present", async () => {
@@ -244,14 +251,109 @@ describe("injectIdempotency (Hono middleware)", () => {
     expect(reuse.status).toBe(422);
   });
 
-  it("replays a different body when payload validation is off", async () => {
-    const lenient = new Hono();
-    lenient.use(
+  it("returns 422 when the key is reused with a different query string", async () => {
+    app.post("/orders", (c) => c.json({ ok: true }, 201));
+
+    await post(app, "/orders?amount=1", "k16");
+    const reuse = await post(app, "/orders?amount=2", "k16");
+
+    expect(reuse.status).toBe(422);
+  });
+
+  it("returns 422 when the key is reused with a different method", async () => {
+    app.on(["POST", "PUT"], "/orders", (c) => c.json({ ok: true }, 201));
+
+    await post(app, "/orders", "k17");
+    const reuse = await app.request("/orders", {
+      method: "PUT",
+      headers: { "content-type": "application/json", "idempotency-key": "k17" },
+      body: "{}",
+    });
+
+    expect(reuse.status).toBe(422);
+  });
+
+  it("replays a response stored by 0.x, which kept only the text body and content type", async () => {
+    const idempotencyKey = await sha256Hex("legacy");
+    persistenceLayer.store.set(idempotencyKey, {
+      idempotencyKey,
+      status: "COMPLETED",
+      expiresAt: Date.now() + 60_000,
+      result: { body: '{"order":1}', status: 201, contentType: "application/json" },
+    });
+    app.post("/orders", (c) => {
+      handler();
+      return c.json({ order: 2 }, 201);
+    });
+
+    const replay = await post(app, "/orders", "legacy");
+
+    expect(replay.status).toBe(201);
+    expect(replay.headers.get("content-type")).toBe("application/json");
+    expect(await replay.json()).toEqual({ order: 1 });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("takes the lifetimes directly, without an IdempotencyConfig", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000_000);
+    const seen: Array<number> = [];
+    const direct = new Hono();
+    direct.use(injectIdempotency({ persistenceLayer, expiresAfterSeconds: 120, inProgressExpiresAfterSeconds: 30 }));
+    direct.post("/orders", (c) => {
+      seen.push([...persistenceLayer.store.values()][0]!.expiresAt);
+      return c.json({ ok: true }, 201);
+    });
+
+    await post(direct, "/orders", "k18");
+
+    expect(seen).toEqual([1_000_000 + 30_000]);
+    expect([...persistenceLayer.store.values()][0]?.expiresAt).toBe(1_000_000 + 120_000);
+  });
+
+  it("still takes the lifetimes from an IdempotencyConfig, and keeps the fingerprint on", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000_000);
+    const withConfig = new Hono();
+    withConfig.use(
       injectIdempotency({
         persistenceLayer,
-        config: new IdempotencyConfig({ eventKeyPath: "$", payloadValidationEnabled: false }),
+        config: new IdempotencyConfig({ eventKeyPath: "$", expiresAfterSeconds: 120 }),
       }),
     );
+    withConfig.post("/orders", (c) => c.json({ ok: true }, 201));
+
+    await post(withConfig, "/orders", "k19", JSON.stringify({ amount: 1 }));
+
+    expect([...persistenceLayer.store.values()][0]?.expiresAt).toBe(1_000_000 + 120_000);
+    expect((await post(withConfig, "/orders", "k19", JSON.stringify({ amount: 2 }))).status).toBe(422);
+  });
+
+  it("leaves c.req.raw readable by the handler", async () => {
+    app.post("/orders", async (c) => c.json(await c.req.raw.json(), 201));
+
+    const response = await post(app, "/orders", "k20", JSON.stringify({ amount: 7 }));
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ amount: 7 });
+  });
+
+  it("fingerprints a body that an earlier middleware already read", async () => {
+    const early = new Hono();
+    early.use(async (c, next) => {
+      await c.req.json();
+      await next();
+    });
+    early.use(injectIdempotency({ persistenceLayer }));
+    early.post("/orders", async (c) => c.json(await c.req.json(), 201));
+
+    expect((await post(early, "/orders", "k21", JSON.stringify({ amount: 1 }))).status).toBe(201);
+    expect((await post(early, "/orders", "k21", JSON.stringify({ amount: 2 }))).status).toBe(422);
+  });
+
+  it("replays a different body when payload validation is off", async () => {
+    const lenient = new Hono();
+    lenient.use(injectIdempotency({ persistenceLayer, payloadValidationEnabled: false }));
     lenient.post("/orders", async (c) => c.json(await c.req.json(), 201));
 
     await post(lenient, "/orders", "k13", JSON.stringify({ amount: 1 }));
@@ -270,7 +372,7 @@ describe("injectIdempotency (Hono middleware)", () => {
 
   it("uses a custom header name when provided via options", async () => {
     const custom = new Hono();
-    custom.use(injectIdempotency({ persistenceLayer, config, headerName: "x-request-id" }));
+    custom.use(injectIdempotency({ persistenceLayer, headerName: "x-request-id" }));
     custom.post("/orders", (c) => {
       handler();
       return c.json({ ok: true }, 201);

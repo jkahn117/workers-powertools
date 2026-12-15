@@ -10,9 +10,29 @@ export interface InjectIdempotencyOptions {
   persistenceLayer: PersistenceLayer;
 
   /**
-   * TTLs and payload validation. `eventKeyPath` is not used: the key comes from the header.
+   * Seconds a stored response is replayed.
+   * @default 3600
    */
-  config: IdempotencyConfig;
+  expiresAfterSeconds?: number;
+
+  /**
+   * Seconds a request's claim blocks the key. Set it above the longest time the handler runs.
+   * @default 60
+   */
+  inProgressExpiresAfterSeconds?: number;
+
+  /**
+   * Answer 422 when a key is reused with a different method, path, query string or body.
+   * @default true
+   */
+  payloadValidationEnabled?: boolean;
+
+  /**
+   * Lifetimes from an `IdempotencyConfig`, as in 0.x. Only `expiresAfterSeconds` and
+   * `inProgressExpiresAfterSeconds` are read, and the options above take precedence.
+   * @deprecated Pass the lifetimes directly.
+   */
+  config?: IdempotencyConfig;
 
   /**
    * Header name that carries the idempotency key.
@@ -93,12 +113,12 @@ interface StoredResponse {
  */
 export function injectIdempotency(options: InjectIdempotencyOptions) {
   const { headerName = "idempotency-key" } = options;
-  const { expiresAfterSeconds, inProgressExpiresAfterSeconds, payloadValidationEnabled } = options.config;
   const config = new IdempotencyConfig({
     eventKeyPath: "key",
-    expiresAfterSeconds,
-    inProgressExpiresAfterSeconds,
-    payloadValidationEnabled,
+    expiresAfterSeconds: options.expiresAfterSeconds ?? options.config?.expiresAfterSeconds,
+    inProgressExpiresAfterSeconds:
+      options.inProgressExpiresAfterSeconds ?? options.config?.inProgressExpiresAfterSeconds,
+    payloadValidationEnabled: options.payloadValidationEnabled ?? true,
   });
 
   return createMiddleware(async (c, next) => {
@@ -138,15 +158,16 @@ export function injectIdempotency(options: InjectIdempotencyOptions) {
     );
 
     // The payload fingerprint covers what makes two requests the same operation. The body is read
-    // through Hono's body cache, so handlers can still read it with c.req.json() and friends.
+    // from a clone, so c.req.raw stays readable; if something already read the body, from Hono's cache.
     const url = new URL(c.req.url);
+    const readBody = () => (c.req.raw.bodyUsed ? c.req.arrayBuffer() : c.req.raw.clone().arrayBuffer());
     const event = config.payloadValidationEnabled
       ? {
           key: idempotencyKey,
           request: [
             c.req.method,
             url.pathname + url.search,
-            toBase64(await crypto.subtle.digest("SHA-256", await c.req.arrayBuffer())),
+            toBase64(await crypto.subtle.digest("SHA-256", await readBody())),
           ],
         }
       : { key: idempotencyKey };
