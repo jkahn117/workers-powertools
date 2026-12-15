@@ -1,6 +1,8 @@
 ---
 name: testing-workers-powertools
 description: Test Workers Powertools end to end. Use when verifying the logger's wide events, metrics data points or idempotency replays in a running Worker, or when an example Worker must be checked under `cf dev`.
+metadata:
+  internal: true
 ---
 
 # Testing Workers Powertools

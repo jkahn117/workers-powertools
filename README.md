@@ -37,8 +37,6 @@ Install it into a project with the [`skills` CLI](https://github.com/vercel-labs
 npx skills add jkahn117/workers-powertools --skill workers-observability
 ```
 
-Without `--skill`, the CLI also offers `testing-workers-powertools`, the skill this repository's contributors use to test the examples.
-
 ## Quick Start
 
 ### Logger
@@ -297,51 +295,7 @@ Workers Powertools writes one structured JSON line per request to Workers Logs. 
 
 When the runtime exposes `ctx.tracing`, each line also has a `traceId` that matches the invocation's trace. Timing inside a request belongs in native [custom spans](https://developers.cloudflare.com/workers/observability/traces/custom-spans/), not in extra log lines.
 
-There are three tiers of tooling to make use of this data, in increasing order of setup effort.
-
----
-
-### Tier 1: Workers Observability Dashboard
-
-**Zero setup. Works today. 7-day retention.**
-
-Workers Logs (GA) automatically ingests, indexes, and stores every structured JSON field you emit. If your `cloudflare.config.ts` already sets `observability.enabled: true`, as the examples do, your data is already there.
-
-**Enable it** (one change if not already done):
-
-```typescript
-// cloudflare.config.ts
-export default defineConfig({
-  worker: {
-    // ...
-    observability: {
-      enabled: true,
-      logs: { headSamplingRate: 1 },
-      traces: { enabled: true }, // also enables auto-tracing of fetch + bindings
-    },
-  },
-});
-```
-
-**Navigate to your data:**
-
-`Cloudflare Dashboard → Workers & Pages → your Worker → Observability`
-
-Or the account-wide view across all Workers: `Workers & Pages → Observability`
-
-#### Views
-
-**Invocations** groups the log output of one request. With one wide event per request, an invocation holds that request's line plus any runtime output, such as uncaught exceptions.
-
-**Events** is a chronological stream of individual log lines across all invocations. Use it to spot patterns across requests.
-
-**Traces** (requires `observability.traces.enabled: true`) is a waterfall of the runtime's automatic spans (handler invocation, outbound fetch calls, KV/R2/DO binding operations) and any custom spans you create.
-
-#### Query Language
-
-The search bar accepts free text (searches all fields) or structured queries with autocomplete. Queries sync with the visual Query Builder sidebar so you can build with either.
-
-**Useful queries for Workers Powertools output:**
+Find these lines in the Cloudflare dashboard under **Workers & Pages → your Worker → Observability**, or filter them in the [Query Builder](https://developers.cloudflare.com/workers/observability/query-builder/) by the fields the logger writes:
 
 ```
 # Find all errors
@@ -356,109 +310,11 @@ route = "/items/:id" AND durationMs > 200
 # Business warnings on successful responses
 level = "warn" AND status = 200
 
-# Filter by service (useful in multi-worker accounts)
+# One service in an account with several Workers
 service = "hono-worker" AND level = "error"
 ```
 
-Operators: `=`, `!=`, `>`, `>=`, `<`, `<=` and `:` (contains). Functions: `contains(field, value)`, `startsWith(field, prefix)`, `regex(field, pattern)` and `exists(field)`. Combine conditions with `AND`, `OR` and `NOT`. See the [query language announcement](https://developers.cloudflare.com/changelog/post/2026-02-24-observability-query-language/).
-
-#### Visualizations
-
-Build charts directly in the Observability tab using the Query Builder:
-
-- **Error rate over time**: filter `level = "error"`, chart count over time
-- **Latency by route**: group by `route`, visualize p50/p95/p99 of `durationMs`
-- **Status mix by route**: group by `route` and `status`, count events
-- **Top slow routes**: group by `route`, sort by `durationMs` descending
-
-Charts are shareable. Generate a URL to send a specific query or visualization to a teammate.
-
-#### REST API
-
-All Workers Logs data is queryable via the [Cloudflare API](https://developers.cloudflare.com/api/resources/workers/subresources/observability/). Three endpoints:
-
-```bash
-# List all indexed field keys
-GET /accounts/{account_id}/workers/observability/keys
-
-# Run a structured query
-POST /accounts/{account_id}/workers/observability/query
-{
-  "query": "service = \"hono-worker\" AND level = \"error\"",
-  "timeRange": { "from": "2026-04-14T00:00:00Z", "to": "2026-04-14T23:59:59Z" },
-  "limit": 100
-}
-
-# List unique values for a field (for building filter UIs)
-GET /accounts/{account_id}/workers/observability/values?key=route
-```
-
-Useful for building internal dashboards, alerting pipelines, or automated incident reports.
-
----
-
-### Tier 2: OTLP Export to an Observability Platform
-
-**~15 minutes setup. Better trace waterfall UI. Longer retention. Recommended for production.**
-
-Workers exports OpenTelemetry-compatible traces and logs to any OTLP endpoint. First create a destination for your platform in the dashboard under **Observability > Destinations** ([OpenTelemetry export](https://developers.cloudflare.com/observability/export/opentelemetry/)), then name it in `cloudflare.config.ts` and redeploy:
-
-```typescript
-// cloudflare.config.ts
-export default defineConfig({
-  worker: {
-    // ...
-    observability: {
-      enabled: true,
-      traces: { enabled: true, destinations: ["honeycomb-traces"] }, // destination names from the dashboard
-      logs: { enabled: true, destinations: ["honeycomb-logs"] },
-    },
-  },
-});
-```
-
-Exported data is also stored in Cloudflare unless you set `persist: false` on `traces` or `logs` ([Workers OpenTelemetry export](https://developers.cloudflare.com/workers/observability/opentelemetry-export/)).
-
-**Platform recommendations:**
-
-| Platform | Best for | Free tier |
-| --- | --- | --- |
-| [Honeycomb](https://honeycomb.io) | Wide event querying, BubbleUp anomaly detection, best DX for structured logs | 20M events/month |
-| [Axiom](https://axiom.co) | Fast ingestion, excellent Workers integration, low cost at scale | 500GB/month |
-| [Grafana Cloud](https://grafana.com/products/cloud/) | Full OSS stack (Loki + Tempo + Grafana), self-hostable | 50GB logs/month |
-| [Sentry](https://sentry.io) | Error tracking + performance in one tool | 5K transactions/month |
-
-With an OTLP destination you get a proper trace waterfall showing:
-
-- Platform auto-spans (handler, outbound fetch, KV, R2, DO) from Workers runtime
-- The `traceId` on each log line, which joins the line to its trace
-
----
-
-### Tier 3: LogPush → R2 for Long-Term Retention
-
-**~30 minutes setup. Unlimited retention. For compliance, billing, and trend analysis.**
-
-Workers Logs retains 7 days. For longer-term storage, set up a LogPush job to R2 (one-click in the Cloudflare dashboard: `Logs → Create a Logpush job → Workers trace events → R2`).
-
-Once in R2, query with:
-
-```bash
-# R2 SQL (serverless, Cloudflare-native)
-SELECT message, route, status, durationMs
-FROM read_parquet('r2://your-bucket/workers-logs/*.parquet')
-WHERE level = 'error'
-  AND timestamp > NOW() - INTERVAL '30' DAY
-
-# DuckDB locally (download R2 files first)
-duckdb -c "SELECT route, AVG(durationMs), COUNT(*)
-           FROM 'workers-logs/*.json'
-           GROUP BY route ORDER BY 2 DESC"
-```
-
-Useful for: monthly error rate reports, billing analytics keyed on business events, capacity planning from request volume trends.
-
----
+For retention and size limits, sampling, alerting, OpenTelemetry export and Logpush, see the skill's [platform reference](./skills/workers-observability/references/platform.md), which cites the Cloudflare documentation for each. To query business metrics in Analytics Engine, see its [metrics reference](./skills/workers-observability/references/metrics.md).
 
 ## Development
 
