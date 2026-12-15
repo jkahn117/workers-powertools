@@ -1,17 +1,9 @@
 import type { IdempotencyConfig } from "./config";
+import { IdempotencyConflictError, IdempotencyPayloadMismatchError } from "./errors";
 import type { PersistenceLayer } from "./persistence";
-import { extractKeyFromEvent, hashPayload } from "./utils";
+import { canonicalJson, extractKeyFromEvent, hashPayload } from "./utils";
 
-/**
- * Error thrown when an idempotency conflict is detected
- * (e.g., concurrent execution with the same key).
- */
-export class IdempotencyConflictError extends Error {
-  constructor(idempotencyKey: string) {
-    super(`Idempotency conflict: key "${idempotencyKey}" is already being processed.`);
-    this.name = "IdempotencyConflictError";
-  }
-}
+export { IdempotencyConflictError, IdempotencyPayloadMismatchError };
 
 /**
  * Wrap an async function to prevent duplicate execution.
@@ -33,15 +25,20 @@ export function makeIdempotent<TEvent, TResult>(
 
   return async (event: TEvent): Promise<TResult> => {
     const { persistenceLayer, config } = options;
-    const keyValue = extractKeyFromEvent(event, config.eventKeyPath);
-    const idempotencyKey = await hashPayload(keyValue);
+    const idempotencyKey = await hashPayload(extractKeyFromEvent(event, config.eventKeyPath));
+    const payloadHash = config.payloadValidationEnabled ? await hashPayload(canonicalJson(event)) : undefined;
 
-    // Check for an existing record
     const existing = await persistenceLayer.getRecord(idempotencyKey);
 
-    if (existing) {
-      if (existing.status === "COMPLETED" && existing.result !== undefined) {
-        // The stored result is the earlier return value of the same function.
+    if (existing && existing.expiresAt > Date.now()) {
+      // Records without a hash were written with validation off, or before 1.0: nothing to compare.
+      if (payloadHash && existing.payloadHash && existing.payloadHash !== payloadHash) {
+        throw new IdempotencyPayloadMismatchError(idempotencyKey);
+      }
+
+      if (existing.status === "COMPLETED") {
+        // The stored result is the earlier return value of this function after a JSON round trip;
+        // TResult cannot be checked at runtime.
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         return existing.result as TResult;
       }
@@ -51,31 +48,41 @@ export function makeIdempotent<TEvent, TResult>(
       }
     }
 
-    // Create an IN_PROGRESS record
-    const expiresAt = Date.now() + config.expiresAfterSeconds * 1000;
+    // Claim the key. The layer throws IdempotencyConflictError if another invocation got there first.
     await persistenceLayer.putRecord({
       idempotencyKey,
       status: "IN_PROGRESS",
-      expiresAt,
-      payloadHash: config.payloadValidationEnabled ? await hashPayload(JSON.stringify(event)) : undefined,
+      expiresAt: Date.now() + config.inProgressExpiresAfterSeconds * 1000,
+      payloadHash,
     });
 
+    let result: TResult;
     try {
-      const result = await fn(event);
+      result = await fn(event);
+    } catch (error) {
+      // Release the key so a retry can run. If the delete fails, the function's error is still the
+      // one to report; the record then expires after inProgressExpiresAfterSeconds.
+      await persistenceLayer.deleteRecord(idempotencyKey).catch(() => undefined);
+      throw error;
+    }
 
-      // Store the successful result
+    try {
       await persistenceLayer.updateRecord({
         idempotencyKey,
         status: "COMPLETED",
-        expiresAt,
+        expiresAt: Date.now() + config.expiresAfterSeconds * 1000,
         result,
+        payloadHash,
       });
-
-      return result;
     } catch (error) {
-      // On failure, delete the record so the operation can be retried
-      await persistenceLayer.deleteRecord(idempotencyKey);
-      throw error;
+      // The function ran, so its result is returned and the IN_PROGRESS record is left in place:
+      // deleting it would let a retry run the function a second time straight away.
+      console.warn(
+        `Idempotency: the result for key "${idempotencyKey}" was not stored. Retries get a conflict until the in-progress record expires, then run the function again.`,
+        error,
+      );
     }
+
+    return result;
   };
 }

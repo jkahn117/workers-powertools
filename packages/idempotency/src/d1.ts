@@ -10,8 +10,18 @@
  * ```
  */
 
+import { IdempotencyConflictError } from "./errors";
 import type { PersistenceLayer, IdempotencyRecord } from "./persistence";
+import { malformedRecordError, parseRecord } from "./record";
 
+function toJson(value: unknown): string | null {
+  return value === undefined ? null : JSON.stringify(value);
+}
+
+/**
+ * D1-backed persistence layer. `putRecord` claims a key with one conditional statement, so two
+ * concurrent first calls cannot both succeed.
+ */
 export class D1PersistenceLayer implements PersistenceLayer {
   private readonly binding: D1Database;
   private readonly tableName: string;
@@ -19,6 +29,10 @@ export class D1PersistenceLayer implements PersistenceLayer {
   constructor(options: { binding: D1Database; tableName?: string }) {
     this.binding = options.binding;
     this.tableName = options.tableName ?? "idempotency_records";
+    // The table name is interpolated into SQL.
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(this.tableName)) {
+      throw new TypeError(`D1PersistenceLayer: tableName "${this.tableName}" must be a plain SQL identifier.`);
+    }
   }
 
   /**
@@ -41,63 +55,68 @@ export class D1PersistenceLayer implements PersistenceLayer {
 
   async getRecord(idempotencyKey: string): Promise<IdempotencyRecord | undefined> {
     const row = await this.binding
-      .prepare(`SELECT * FROM ${this.tableName} WHERE idempotency_key = ?`)
+      .prepare(
+        `SELECT idempotency_key, status, expires_at, result, payload_hash FROM ${this.tableName} WHERE idempotency_key = ?`,
+      )
       .bind(idempotencyKey)
-      .first<{
-        idempotency_key: string;
-        status: string;
-        expires_at: number;
-        result: string | null;
-        payload_hash: string | null;
-      }>();
+      .first();
 
     if (!row) {
       return undefined;
     }
 
-    // Check expiration
-    if (row.expires_at < Date.now()) {
-      await this.deleteRecord(idempotencyKey);
-      return undefined;
+    // An expired row is left in place: `putRecord` overwrites it, and deleting it here could
+    // remove a newer claim written by another request since this read.
+    const record = parseRecord(
+      {
+        idempotencyKey: row["idempotency_key"],
+        status: row["status"],
+        expiresAt: row["expires_at"],
+        payloadHash: row["payload_hash"],
+      },
+      idempotencyKey,
+      Date.now(),
+    );
+
+    const result = row["result"];
+    if (record && result !== null) {
+      if (typeof result !== "string") {
+        throw malformedRecordError(idempotencyKey);
+      }
+      try {
+        record.result = JSON.parse(result);
+      } catch {
+        throw malformedRecordError(idempotencyKey);
+      }
     }
 
-    return {
-      idempotencyKey: row.idempotency_key,
-      // Records are written by this layer and read back unvalidated; validating them belongs to
-      // the idempotency correctness work in docs/later.md.
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-      status: row.status as IdempotencyRecord["status"],
-      expiresAt: row.expires_at,
-      result: row.result ? JSON.parse(row.result) : undefined,
-      payloadHash: row.payload_hash ?? undefined,
-    };
+    return record;
   }
 
   async putRecord(record: IdempotencyRecord): Promise<void> {
-    try {
-      await this.binding
-        .prepare(
-          `INSERT INTO ${this.tableName} (idempotency_key, status, expires_at, result, payload_hash)
-           VALUES (?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          record.idempotencyKey,
-          record.status,
-          record.expiresAt,
-          record.result !== undefined ? JSON.stringify(record.result) : null,
-          record.payloadHash ?? null,
-        )
-        .run();
-    } catch (error) {
-      // D1 throws on UNIQUE constraint violation when a non-expired
-      // record already exists — surface this as an IdempotencyConflictError
-      // so callers get the expected error type.
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("UNIQUE constraint failed") || message.includes("SQLITE_CONSTRAINT")) {
-        const { IdempotencyConflictError } = await import("./makeIdempotent");
-        throw new IdempotencyConflictError(record.idempotencyKey);
-      }
-      throw error;
+    // Insert, or take over a row that has expired, in one statement. D1 runs each statement
+    // atomically, so when a live row exists nothing changes and the claim fails.
+    const { meta } = await this.binding
+      .prepare(
+        `INSERT INTO ${this.tableName} (idempotency_key, status, expires_at, result, payload_hash)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (idempotency_key) DO UPDATE SET
+           status = excluded.status, expires_at = excluded.expires_at,
+           result = excluded.result, payload_hash = excluded.payload_hash
+         WHERE ${this.tableName}.expires_at <= ? OR ${this.tableName}.status = 'EXPIRED'`,
+      )
+      .bind(
+        record.idempotencyKey,
+        record.status,
+        record.expiresAt,
+        toJson(record.result),
+        record.payloadHash ?? null,
+        Date.now(),
+      )
+      .run();
+
+    if (meta.changes === 0) {
+      throw new IdempotencyConflictError(record.idempotencyKey);
     }
   }
 
@@ -108,13 +127,7 @@ export class D1PersistenceLayer implements PersistenceLayer {
          SET status = ?, expires_at = ?, result = ?, payload_hash = ?
          WHERE idempotency_key = ?`,
       )
-      .bind(
-        record.status,
-        record.expiresAt,
-        record.result !== undefined ? JSON.stringify(record.result) : null,
-        record.payloadHash ?? null,
-        record.idempotencyKey,
-      )
+      .bind(record.status, record.expiresAt, toJson(record.result), record.payloadHash ?? null, record.idempotencyKey)
       .run();
   }
 
