@@ -1,6 +1,6 @@
 {
   "name": "@workers-powertools/metrics",
-  "version": "0.4.0",
+  "version": "1.0.0",
   "description": "Named business metrics for Cloudflare Workers with declared dimensions, written to Analytics Engine or Basin Pipelines",
   "license": "MIT",
   "type": "module",

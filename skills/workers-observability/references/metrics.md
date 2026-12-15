@@ -25,6 +25,7 @@ Other facts:
 - Data is kept for three months.
 - Cloudflare does not bill for Analytics Engine yet. Its published prices are per data point written and per query, with no charge for cardinality or extra fields (Paid: 10 million points a month included, then $0.25 per million).
 - Query with the SQL API and a token with Account Analytics Read, or with `cf analytics-engine sql query`.
+- With `FORMAT JSON`, the SQL API returns 64-bit integer columns such as `SUM(_sample_interval)` as JSON strings (for example `"items": "3"`), while `Float64` columns are numbers.
 
 Sources: [limits](https://developers.cloudflare.com/analytics/analytics-engine/limits/), [get started](https://developers.cloudflare.com/analytics/analytics-engine/get-started/), [sampling](https://developers.cloudflare.com/analytics/analytics-engine/sampling/), [SQL API](https://developers.cloudflare.com/analytics/analytics-engine/sql-api/), [pricing](https://developers.cloudflare.com/analytics/analytics-engine/pricing/).
 

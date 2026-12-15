@@ -1,6 +1,6 @@
 {
   "name": "@workers-powertools/logger",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Request-scoped wide-event logger for Cloudflare Workers",
   "license": "MIT",
   "type": "module",
