@@ -21,9 +21,7 @@ export default defineConfig({
   lint: {
     extends: [cloudflareLint],
     env: cloudflareLint.env,
-    // The examples stay on Vitest 4 for @cloudflare/vitest-pool-workers, and their types come
-    // from `wrangler types` output that is not committed, so they are not linted here.
-    ignorePatterns: [...cloudflareLint.ignorePatterns, "examples/**"],
+    ignorePatterns: cloudflareLint.ignorePatterns,
     options: { typeAware: true, typeCheck: true },
     rules: {
       // The logger and metrics take arbitrary caller fields by design: `Record<string, unknown>`
@@ -42,8 +40,13 @@ export default defineConfig({
         rules: { "no-console": "off" },
       },
       {
+        // cf types the Worker from `import * as entrypoint from "./src/index.ts" with { type: "cf-worker" }`.
+        files: ["**/cloudflare.config.ts"],
+        rules: { "import/no-namespace": "off" },
+      },
+      {
         // Tests cast partial fakes to Workers binding types and parsed log lines to known shapes.
-        files: ["**/*.test.ts"],
+        files: ["**/*.test.ts", "examples/*/test/**/*.spec.ts"],
         rules: {
           "typescript/no-unsafe-type-assertion": "off",
           "quality/no-chained-type-assertions": "off",

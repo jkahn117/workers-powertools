@@ -7,13 +7,22 @@
  * Run: pnpm test (from this directory)
  */
 
-import { env, SELF } from "cloudflare:test";
-import { describe, it, expect, vi } from "vitest";
+import { env, exports } from "cloudflare:workers";
+import { describe, it, expect, vi } from "vite-plus/test";
+
+/** POSTs `body` as JSON to /items, with any extra headers. */
+function postItem(body: object, headers: Record<string, string> = {}): Promise<Response> {
+  return exports.default.fetch("http://example.com/items", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+}
 
 describe("Items API", () => {
   describe("GET /items", () => {
     it("returns an empty array initially", async () => {
-      const response = await SELF.fetch("http://example.com/items");
+      const response = await exports.default.fetch("http://example.com/items");
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual([]);
     });
@@ -23,19 +32,19 @@ describe("Items API", () => {
 
   describe("POST /items", () => {
     it("creates an item and returns 201", async () => {
-      const response = await SELF.fetch("http://example.com/items", {
+      const response = await exports.default.fetch("http://example.com/items", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Widget" }),
       });
       expect(response.status).toBe(201);
-      const item = (await response.json()) as { id: string; name: string };
+      const item = await response.json<{ id: string; name: string }>();
       expect(item.name).toBe("Widget");
       expect(item.id).toMatch(/^[0-9a-f-]{36}$/);
     });
 
     it("returns 400 when name is missing", async () => {
-      const response = await SELF.fetch("http://example.com/items", {
+      const response = await exports.default.fetch("http://example.com/items", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
@@ -44,14 +53,8 @@ describe("Items API", () => {
     });
 
     it("returns the same response on duplicate Idempotency-Key", async () => {
-      const send = () =>
-        SELF.fetch("http://example.com/items", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Idempotency-Key": "dup-1" },
-          body: JSON.stringify({ name: "Gadget" }),
-        });
-      const first = await send();
-      const second = await send();
+      const first = await postItem({ name: "Gadget" }, { "Idempotency-Key": "dup-1" });
+      const second = await postItem({ name: "Gadget" }, { "Idempotency-Key": "dup-1" });
 
       expect(second.status).toBe(201);
       expect(await second.json()).toEqual(await first.json());
@@ -76,7 +79,7 @@ describe("Items API", () => {
   describe("Metrics middleware (after Step 3)", () => {
     it("writes itemCreated to Analytics Engine on POST /items", async () => {
       const writeDataPoint = vi.spyOn(env.METRICS, "writeDataPoint");
-      const response = await SELF.fetch("http://example.com/items", {
+      const response = await exports.default.fetch("http://example.com/items", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-request-id": "req-metrics" },
         body: JSON.stringify({ name: "Gadget" }),
@@ -92,7 +95,7 @@ describe("Items API", () => {
       const writeDataPoint = vi.spyOn(env.METRICS, "writeDataPoint");
       writeDataPoint.mockClear();
       const log = vi.spyOn(console, "log");
-      const response = await SELF.fetch("http://example.com/items", {
+      const response = await exports.default.fetch("http://example.com/items", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Gizmo" }),
@@ -109,27 +112,17 @@ describe("Items API", () => {
 
   describe("Idempotency middleware (after Step 4)", () => {
     it("does not store a failed POST, so a corrected retry with the same key creates the item", async () => {
-      const send = (body: object) =>
-        SELF.fetch("http://example.com/items", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Idempotency-Key": "fix-1" },
-          body: JSON.stringify(body),
-        });
+      const key = { "Idempotency-Key": "fix-1" };
 
-      expect((await send({})).status).toBe(400);
-      expect((await send({ name: "Fixed" })).status).toBe(201);
+      expect((await postItem({}, key)).status).toBe(400);
+      expect((await postItem({ name: "Fixed" }, key)).status).toBe(201);
     });
 
     it("returns 422 when the key is reused with a different body", async () => {
-      const send = (name: string) =>
-        SELF.fetch("http://example.com/items", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Idempotency-Key": "reuse-1" },
-          body: JSON.stringify({ name }),
-        });
+      const key = { "Idempotency-Key": "reuse-1" };
 
-      expect((await send("First")).status).toBe(201);
-      expect((await send("Second")).status).toBe(422);
+      expect((await postItem({ name: "First" }, key)).status).toBe(201);
+      expect((await postItem({ name: "Second" }, key)).status).toBe(422);
     });
     it.todo("second POST with same key while first is in-progress returns 409");
     // Compare: in vanilla-worker this required wrapping the handler manually.

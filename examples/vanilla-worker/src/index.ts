@@ -39,7 +39,7 @@ import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
 export interface Env {
   // POWERTOOLS_SERVICE_NAME, POWERTOOLS_LOG_LEVEL, POWERTOOLS_METRICS_NAMESPACE
-  // are set as vars in wrangler.jsonc. The logger and metrics read them from env.
+  // are text bindings in cloudflare.config.ts. The logger and metrics read them from env.
   METRICS: AnalyticsEngineDataset;
   IDEMPOTENCY_KV: KVNamespace;
 }
@@ -72,7 +72,7 @@ class ItemService {
   // In-memory store — replace with KV or D1 in production.
   private readonly store = new Map<string, Item>();
 
-  async list(): Promise<Item[]> {
+  async list(): Promise<Array<Item>> {
     return Array.from(this.store.values());
   }
 
@@ -108,7 +108,7 @@ async function route(
 
   if (method === "POST" && path === "/items") {
     log.setRoute("/items");
-    const body = (await request.json()) as { name?: string };
+    const body = await request.json<{ name?: string }>();
     if (!body.name) {
       log.warn("Item not created: missing name");
       return new Response("Missing required field: name", { status: 400 });

@@ -9,14 +9,15 @@ Observability and reliability libraries for Cloudflare Workers: a request-scoped
 
 ## Commands
 
-- `pnpm check`: the full check. It builds the packages, then runs format check, lint, typecheck and tests. Run it before calling work done.
+- `pnpm check`: the full check. It builds the packages, generates the examples' types (`cf workers types`), then runs format check, lint, typecheck and tests for the packages and examples. Run it before calling work done.
 - `pnpm size` and `pnpm check-exports` run after a build; CI runs both after `pnpm check`.
 - Tests and type-aware lint resolve workspace packages through their `dist/`, so build first. `pnpm check` and `pnpm test` do.
-- The examples are outside `pnpm check`. They test on Vitest 4 with `@cloudflare/vitest-pool-workers`, which does not support the Vitest 5 that Vite+ ships: `pnpm --filter hono-worker test`.
+- The examples are Workers built with the `cf` CLI: `cloudflare.config.ts` declares the Worker and its bindings, and `pnpm --filter hono-worker dev`, `build` or `deploy` run `cf dev`, `cf build` and `cf deploy`. Their tests run inside workerd with `@cloudflare/vitest-plugin`, which reads `cloudflare.config.ts`.
 
 ## Layout
 
 - The root `vite.config.ts` holds format and lint settings. Each package's `vite.config.ts` holds its `pack` entries and `test` config. A new subpath export needs an entry there and in the package's `exports` map.
+- Each example has `cloudflare.config.ts` (the Worker and its bindings), `vite.config.ts` (the Cloudflare Vite plugin, which `cf` builds with) and `vitest.config.ts` (`@cloudflare/vitest-plugin`). Generated files go to `.cloudflare/`, which is not committed.
 
 ## Constraints
 
@@ -38,7 +39,10 @@ Observability and reliability libraries for Cloudflare Workers: a request-scoped
 ## Toolchain
 
 - Vite+ (`vp`) runs format, lint, typecheck, tests, and the library build (`vp pack`). Configuration lives in `vite.config.ts`; lint rules come from `@cloudflare/oxlint-config`.
+- `cf` runs the examples' dev, build and deploy, and generates their types. It delegates builds to `vp` through `@cloudflare/vite-plugin`; Wrangler is not used.
 - Upgrade `vite-plus` and `@cloudflare/oxlint-config` together; the preset's peer range names the `vite-plus` versions it supports.
+- Upgrade `vite-plus` together with the `vite` and `vitest` catalog entries in `pnpm-workspace.yaml`, using the versions in its manifest (`npm view vite-plus@<version> dependencies`). The Cloudflare plugins take `vite` and `vitest` as peers, and the overrides keep them on the copies `vp` runs.
+- If `cf dev`, `cf build` or the examples' tests break after a `vite-plus` upgrade, check which Vite and Vitest versions `@cloudflare/vite-plugin` and `@cloudflare/vitest-plugin` support first.
 - Don't install `oxlint` or `oxfmt` directly. Vite+ ships its own copies, and a second copy crashes `vp`.
 
 ## Decisions

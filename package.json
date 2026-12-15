@@ -10,8 +10,8 @@
   "packageManager": "pnpm@10.33.3",
   "scripts": {
     "build": "vp run --filter \"./packages/*\" build",
-    "check": "pnpm build && vp check && vp run --filter \"./packages/*\" test",
-    "test": "pnpm build && vp run --filter \"./packages/*\" test",
+    "check": "pnpm build && vp run --filter \"./examples/*\" types && vp check && vp run --filter \"./packages/*\" --filter \"./examples/*\" test",
+    "test": "pnpm build && vp run --filter \"./packages/*\" --filter \"./examples/*\" test",
     "format": "vp fmt",
     "lint": "vp lint",
     "size": "node scripts/check-size.mjs",
@@ -26,7 +26,7 @@
     "@cloudflare/oxlint-config": "^0.3.0",
     "@cloudflare/workers-types": "^4.20260505.1",
     "typescript": "^6.0.3",
-    "vite-plus": "1.10.0"
+    "vite-plus": "catalog:"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
