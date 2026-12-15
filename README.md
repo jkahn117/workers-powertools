@@ -11,7 +11,6 @@ A developer toolkit for observability and reliability best practices for Cloudfl
 | [`@workers-powertools/logger`](./packages/logger) | Request-scoped wide-event logger: one JSON line per request with route, status, duration and the handler's outcome | `npm i @workers-powertools/logger` |
 | [`@workers-powertools/metrics`](./packages/metrics) | Named business metrics via Cloudflare Pipelines with per-call dimensions, correlation IDs, and non-blocking flush | `npm i @workers-powertools/metrics` |
 | [`@workers-powertools/idempotency`](./packages/idempotency) | Exactly-once execution with pluggable persistence (KV, D1) for webhooks, queue consumers, and payment flows | `npm i @workers-powertools/idempotency` |
-| [`@workers-powertools/commons`](./packages/commons) | Shared types and helpers used by the metrics package | `npm i @workers-powertools/commons` |
 
 ### Framework Adapters
 
@@ -26,6 +25,7 @@ These packages are no longer part of Workers Powertools.
 - `@workers-powertools/tracer`: use native Workers custom spans. Call `tracing.enterSpan()` from `cloudflare:workers`. See [custom spans](https://developers.cloudflare.com/workers/observability/traces/custom-spans/).
 - `@workers-powertools/agents`: use the Agents SDK's built-in observability. See [diagnostics channels](https://developers.cloudflare.com/agents/runtime/observability/diagnostics-channels/).
 - `@workers-powertools/astro` and `@workers-powertools/tanstack-start`: there is no replacement in this repository.
+- `@workers-powertools/commons`: folded into `@workers-powertools/metrics`, its only user. Its other helpers (`captureFetch`, `extractCorrelationId`, `extractCfProperties`, `PowertoolsBase`) were removed.
 
 ## Quick Start
 
@@ -549,7 +549,6 @@ pnpm clean         # Remove all build artifacts
 ```
 workers-powertools/
 ├── packages/
-│   ├── commons/           # Shared types, correlation ID, CF properties
 │   ├── logger/            # Request-scoped wide-event logger
 │   ├── metrics/           # Analytics Engine metrics
 │   ├── idempotency/       # Exactly-once execution

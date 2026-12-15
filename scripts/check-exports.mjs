@@ -17,7 +17,7 @@ import { resolve, join } from "node:path";
 const ROOT = resolve(import.meta.dirname, "..");
 
 /** Packages to validate — keep in sync with the workspace packages list. */
-const PACKAGES = ["packages/commons", "packages/logger", "packages/metrics", "packages/idempotency", "packages/hono"];
+const PACKAGES = ["packages/logger", "packages/metrics", "packages/idempotency", "packages/hono"];
 
 /**
  * Recursively collect all string values from an `exports` condition object.
