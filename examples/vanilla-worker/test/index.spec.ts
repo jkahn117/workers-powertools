@@ -8,8 +8,8 @@
  * Run: pnpm test (from this directory)
  */
 
-import { SELF, env } from "cloudflare:test";
-import { describe, it, expect } from "vitest";
+import { env, SELF } from "cloudflare:test";
+import { describe, it, expect, vi } from "vitest";
 
 describe("Items API", () => {
   describe("GET /items", () => {
@@ -62,8 +62,21 @@ describe("Items API", () => {
   });
 
   describe("Metrics (after Step 3)", () => {
-    it.todo("itemCreated metric is recorded on POST /items");
-    // Tip: mock env.ANALYTICS.writeDataPoint and assert it was called.
+    it("writes itemCreated to Analytics Engine on POST /items", async () => {
+      const writeDataPoint = vi.spyOn(env.METRICS, "writeDataPoint");
+      const response = await SELF.fetch("http://example.com/items", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-request-id": "req-metrics" },
+        body: JSON.stringify({ name: "Gadget" }),
+      });
+      expect(response.status).toBe(201);
+      await vi.waitFor(() => expect(writeDataPoint).toHaveBeenCalledOnce());
+      expect(writeDataPoint.mock.calls[0]?.[0]).toEqual({
+        indexes: ["itemCreated"],
+        blobs: ["items-api", "vanilla-worker", "itemCreated", "Count", "req-metrics", "api"],
+        doubles: [1],
+      });
+    });
   });
 
   describe("Idempotency (after Step 4)", () => {

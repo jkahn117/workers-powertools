@@ -116,12 +116,6 @@ importers:
         specifier: ^4.81.0
         version: 4.81.0(@cloudflare/workers-types@4.20260505.1)
 
-  packages/commons:
-    devDependencies:
-      '@cloudflare/workers-types':
-        specifier: 'catalog:'
-        version: 4.20260505.1
-
   packages/hono:
     devDependencies:
       '@cloudflare/workers-types':
@@ -153,10 +147,6 @@ importers:
         version: 4.20260505.1
 
   packages/metrics:
-    dependencies:
-      '@workers-powertools/commons':
-        specifier: workspace:*
-        version: link:../commons
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'

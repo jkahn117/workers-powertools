@@ -20,14 +20,13 @@ Observability and reliability libraries for Cloudflare Workers: a request-scoped
 
 ## Constraints
 
-- Core packages (`logger`, `metrics`, `idempotency`, `commons`) have zero external runtime dependencies. A workspace package may depend on another (only `metrics` uses `commons`); any other `dependencies` entry needs a written reason. `devDependencies` and `peerDependencies` are exempt.
+- Core packages (`logger`, `metrics`, `idempotency`) have zero runtime dependencies; any `dependencies` entry needs a written reason. `devDependencies` and `peerDependencies` are exempt.
 - Framework adapters such as `hono` take the framework and the core packages as `peerDependencies`, never `dependencies`.
 - Check a dependency's own tree before adding it; transitive bloat counts.
 - Each package has a gzipped size budget, checked by `pnpm size` on each export plus the chunks it imports. Justify any change that grows a package by more than 10%. The logger's main entry also stays at or under 2 KB, which is why its `pack.minify` removes whitespace.
 
   | Package       | Budget |
   | ------------- | ------ |
-  | `commons`     | 2 KB   |
   | `logger`      | 6 KB   |
   | `metrics`     | 4 KB   |
   | `idempotency` | 6 KB   |

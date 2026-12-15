@@ -18,4 +18,4 @@ export { injectMetrics } from "./metrics";
 export { injectIdempotency } from "./idempotency";
 export type { InjectIdempotencyOptions } from "./idempotency";
 export type { InjectLoggerOptions, LoggerVariables } from "./logger";
-export type { InjectMetricsOptions } from "./metrics";
+export type { InjectMetricsOptions, MetricsVariables } from "./metrics";

@@ -150,11 +150,12 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
   const headers = request?.headers;
   const method = request?.method;
   const path = request ? new URL(request.url).pathname : undefined;
+  const requestId = options.requestId || headers?.get("x-request-id") || headers?.get("cf-ray") || crypto.randomUUID();
 
   // Values derived from the inputs. Fields set by the caller override them.
   const context: Fields = {
     service: options.service || (typeof envService === "string" && envService) || "service_undefined",
-    requestId: options.requestId || headers?.get("x-request-id") || headers?.get("cf-ray") || crypto.randomUUID(),
+    requestId,
     traceId: readTraceId(options.ctx),
     operation: options.operation,
     method,
@@ -201,6 +202,10 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
   return {
     get emitted() {
       return emitted;
+    },
+
+    get requestId() {
+      return requestId;
     },
 
     set(extra) {

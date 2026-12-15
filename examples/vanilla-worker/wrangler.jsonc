@@ -22,36 +22,23 @@
     },
   },
 
-  // Powertools env vars — consumed via addContext(request, ctx, env)
-  // and metrics.setBackend(). Override per environment as needed.
+  // Powertools env vars. createLogger and createMetrics read them from env.
+  // Override per environment as needed.
   "vars": {
     "POWERTOOLS_SERVICE_NAME": "vanilla-worker",
     "POWERTOOLS_LOG_LEVEL": "INFO",
     "POWERTOOLS_METRICS_NAMESPACE": "items-api",
   },
 
-  // Pipelines binding for business metrics (PipelinesBackend default).
-  // Setup: https://developers.cloudflare.com/pipelines/
-  //
-  // 1. Copy the reference schema:
-  //    cp node_modules/@workers-powertools/metrics/schema.json ./metrics-schema.json
-  //
-  // 2. Create the pipeline infrastructure:
-  //    npx wrangler r2 bucket create my-metrics
-  //    npx wrangler r2 bucket catalog enable my-metrics
-  //    npx wrangler pipelines streams create metrics-stream --schema-file metrics-schema.json
-  //    npx wrangler pipelines sinks create metrics-sink --type r2-data-catalog --bucket my-metrics ...
-  //    npx wrangler pipelines create metrics-pipeline --sql "INSERT INTO metrics_sink SELECT * FROM metrics_stream"
-  //
-  // 3. Replace <STREAM_ID> below with the stream name/ID from:
-  //    npx wrangler pipelines streams list
-  //
-  // "pipelines": [
-  //   {
-  //     "pipeline": "<STREAM_ID>",
-  //     "binding": "METRICS_PIPELINE",
-  //   },
-  // ],
+  // Analytics Engine dataset for business metrics. The dataset is created on
+  // the first write; no setup command is needed. Query it with the SQL API:
+  // https://developers.cloudflare.com/analytics/analytics-engine/sql-api/
+  "analytics_engine_datasets": [
+    {
+      "binding": "METRICS",
+      "dataset": "items_api_metrics",
+    },
+  ],
 
   // KV namespace for the Idempotency persistence layer.
   // TODO: replace with real namespace ID before deploying.

@@ -36,7 +36,7 @@
   "peerDependencies": {
     "@workers-powertools/idempotency": "^1.0.0",
     "@workers-powertools/logger": "^1.0.0",
-    "@workers-powertools/metrics": ">=0.4.0",
+    "@workers-powertools/metrics": "^1.0.0",
     "hono": "^4.10.0 || ^5.0.0"
   },
   "devDependencies": {

@@ -26,7 +26,6 @@ const ROOT = resolve(import.meta.dirname, "..");
 
 /** Budgets in bytes, gzipped. Keep in sync with the table in AGENTS.md. */
 const SIZE_BUDGETS = [
-  { packageDir: "packages/commons", budgetBytes: 2 * 1024 },
   { packageDir: "packages/logger", budgetBytes: 6 * 1024 },
   { packageDir: "packages/metrics", budgetBytes: 4 * 1024 },
   { packageDir: "packages/idempotency", budgetBytes: 6 * 1024 },
