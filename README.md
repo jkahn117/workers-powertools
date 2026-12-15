@@ -27,6 +27,18 @@ These packages are no longer part of Workers Powertools.
 - `@workers-powertools/astro` and `@workers-powertools/tanstack-start`: there is no replacement in this repository.
 - `@workers-powertools/commons`: folded into `@workers-powertools/metrics`, its only user. Its other helpers (`captureFetch`, `extractCorrelationId`, `extractCfProperties`, `PowertoolsBase`) were removed.
 
+## Agent skill
+
+[`workers-observability`](./skills/workers-observability/SKILL.md) is an agent skill for adding or reviewing logging, tracing, metrics and error reporting in a Worker. It teaches one wide event per unit of work, errors with `why` and `fix`, what the platform already records, and when an Analytics Engine metric is worth adding. It applies with or without these packages, and its code examples are quoted from [`examples/observability-skill`](./examples/observability-skill), whose tests run them in workerd.
+
+Install it into a project with the [`skills` CLI](https://github.com/vercel-labs/skills):
+
+```bash
+npx skills add jkahn117/workers-powertools --skill workers-observability
+```
+
+Without `--skill`, the CLI also offers `testing-workers-powertools`, the skill this repository's contributors use to test the examples.
+
 ## Quick Start
 
 ### Logger
@@ -269,7 +281,7 @@ curl https://YOUR_WORKER.workers.dev/boom
 **What to watch for in the Observability dashboard:**
 
 - Each request writes one log line. It carries the `requestId`, the route template (`"route":"/items/:id"`), the `status`, `durationMs` and whatever the handler added with `log.set()`.
-- The idempotency replay (same `Idempotency-Key`) returns the stored response without running the handler again. Its line has no `item` field and no `"Item created"` message, because the handler did not run.
+- The idempotency replay (same `Idempotency-Key`) returns the stored response without running the work again, and `itemCreated` is not counted twice. In the hono-worker, its line has no `item` field and no `"Item created"` message, because the handler did not run. The vanilla-worker logs after `makeIdempotent` returns the stored item, so its replay line has both.
 - The 404 lookup writes a line with `"level":"warn"` and `"message":"Item not found"`. Query `level = "warn"` to find every missing-item lookup.
 - In the hono-worker, `POST /items/does-not-exist/archive` returns 200 but writes `"level":"warn"`, because the handler recorded a warning. `GET /boom` writes `"level":"error"` with an `error` object holding the name, message and stack.
 
@@ -485,7 +497,10 @@ workers-powertools/
 │   └── hono/              # Hono middleware adapters (logger, metrics, idempotency)
 ├── examples/
 │   ├── vanilla-worker/    # Plain Workers example (no framework), built with cf
-│   └── hono-worker/       # Hono example with middleware adapters, built with cf
+│   ├── hono-worker/       # Hono example with middleware adapters, built with cf
+│   └── observability-skill/ # The code the workers-observability skill quotes, tested in workerd
+├── skills/
+│   └── workers-observability/ # Agent skill published for other projects
 ├── vite.config.ts         # Vite+ format and lint config (each package has its own for pack and test)
 ├── pnpm-workspace.yaml    # pnpm workspace definition
 └── tsconfig.base.json     # Shared TypeScript config

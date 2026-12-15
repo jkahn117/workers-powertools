@@ -39,6 +39,11 @@ export default defineConfig({
         rules: { "no-console": "off" },
       },
       {
+        // The skill's no-library examples write their wide event with console.log, warn and error.
+        files: ["examples/observability-skill/src/plain-worker.ts", "examples/observability-skill/src/leaky-worker.ts"],
+        rules: { "no-console": "off" },
+      },
+      {
         // cf types the Worker from `import * as entrypoint from "./src/index.ts" with { type: "cf-worker" }`.
         files: ["**/cloudflare.config.ts"],
         rules: { "import/no-namespace": "off" },

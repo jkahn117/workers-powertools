@@ -1,0 +1,28 @@
+{
+  "name": "observability-skill",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The code the workers-observability skill quotes, run and tested in workerd",
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "types": "cf workers types",
+    "test": "vp test",
+    "test:watch": "vp test --watch"
+  },
+  "dependencies": {
+    "@workers-powertools/hono": "workspace:*",
+    "@workers-powertools/logger": "workspace:*",
+    "@workers-powertools/metrics": "workspace:*",
+    "hono": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
+    "cf": "catalog:",
+    "vite-plus": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  }
+}

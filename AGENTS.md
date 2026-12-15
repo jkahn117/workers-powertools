@@ -18,6 +18,7 @@ Observability and reliability libraries for Cloudflare Workers: a request-scoped
 
 - The root `vite.config.ts` holds format and lint settings. Each package's `vite.config.ts` holds its `pack` entries and `test` config. A new subpath export needs an entry there and in the package's `exports` map.
 - Each example has `cloudflare.config.ts` (the Worker and its bindings), `vite.config.ts` (the Cloudflare Vite plugin, which `cf` builds with) and `vitest.config.ts` (`@cloudflare/vitest-plugin`). Generated files go to `.cloudflare/`, which is not committed.
+- `skills/` holds agent skills published for other projects. Their code blocks are quoted from `examples/observability-skill`, and `pnpm check` fails when they drift from that code.
 
 ## Constraints
 

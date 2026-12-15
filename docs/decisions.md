@@ -51,3 +51,11 @@ The examples declare their Worker and bindings in `cloudflare.config.ts`, build 
 
 Revisit when: `cf` gains a Basin SQL or Pipelines setup command, or the Cloudflare plugins stop supporting the Vite or Vitest that `vite-plus` ships.
 Refs: [cf CLI](https://developers.cloudflare.com/cf/), [Wrangler to cf reference](https://developers.cloudflare.com/cf/wrangler/reference/), [Basin SQL query API](https://developers.cloudflare.com/basin-sql/query-data/#query-via-api)
+
+## Skills: published in `skills/`, with code quoted from a tested example
+2026-12-17
+
+`workers-observability` lives in `skills/` because the `skills` CLI discovers that directory and the skill is for other projects; the contributor skill stays in `.agents/skills/`, which the CLI also discovers, so installing without `--skill` offers both. Every TypeScript and JSON block in the skill carries a marker naming its source in `examples/observability-skill`, a private Worker whose tests run that code in workerd, and a test there fails when a block no longer matches the file or the event the code writes. Writing the examples inline was rejected because untested snippets drift from the packages' API.
+
+Revisit when: a second published skill needs its own example package, or the CLI gains a way to publish one skill without the others.
+Refs: [Creating skills: discovery](https://github.com/vercel-labs/skills/blob/main/docs/creating-skills.md#skill-discovery)

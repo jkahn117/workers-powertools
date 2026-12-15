@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    // cloudflare:test for the tests, and import.meta.glob for the check that the skill quotes src/.
+    "types": ["@cloudflare/vitest-plugin/types", "vite-plus/client"]
+  },
+  // .cloudflare/types comes from `pnpm types` (`cf workers types`): the Worker's Env, inferred
+  // from cloudflare.config.ts, and the Workers runtime types.
+  "include": ["src", "test", "cloudflare.config.ts", ".cloudflare/types"]
+}
