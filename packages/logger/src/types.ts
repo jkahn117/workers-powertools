@@ -36,9 +36,7 @@ export interface LogRecord {
  */
 export interface TracingContext {
   tracing?: {
-    getActiveSpan?: () =>
-      | { spanContext?: () => { traceId?: string } | undefined }
-      | undefined;
+    getActiveSpan?: () => { spanContext?: () => { traceId?: string } | undefined } | undefined;
   };
 }
 

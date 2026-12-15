@@ -6,18 +6,18 @@ A developer toolkit for observability and reliability best practices for Cloudfl
 
 ### Core
 
-| Package                                                     | Description                                                                                                             | npm                                     |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| [`@workers-powertools/logger`](./packages/logger)           | Request-scoped wide-event logger: one JSON line per request with route, status, duration and the handler's outcome | `npm i @workers-powertools/logger`      |
-| [`@workers-powertools/metrics`](./packages/metrics)         | Named business metrics via Cloudflare Pipelines with per-call dimensions, correlation IDs, and non-blocking flush       | `npm i @workers-powertools/metrics`     |
-| [`@workers-powertools/idempotency`](./packages/idempotency) | Exactly-once execution with pluggable persistence (KV, D1) for webhooks, queue consumers, and payment flows             | `npm i @workers-powertools/idempotency` |
-| [`@workers-powertools/commons`](./packages/commons)         | Shared types and helpers used by the metrics package                                                                    | `npm i @workers-powertools/commons`     |
+| Package | Description | npm |
+| --- | --- | --- |
+| [`@workers-powertools/logger`](./packages/logger) | Request-scoped wide-event logger: one JSON line per request with route, status, duration and the handler's outcome | `npm i @workers-powertools/logger` |
+| [`@workers-powertools/metrics`](./packages/metrics) | Named business metrics via Cloudflare Pipelines with per-call dimensions, correlation IDs, and non-blocking flush | `npm i @workers-powertools/metrics` |
+| [`@workers-powertools/idempotency`](./packages/idempotency) | Exactly-once execution with pluggable persistence (KV, D1) for webhooks, queue consumers, and payment flows | `npm i @workers-powertools/idempotency` |
+| [`@workers-powertools/commons`](./packages/commons) | Shared types and helpers used by the metrics package | `npm i @workers-powertools/commons` |
 
 ### Framework Adapters
 
-| Package                                                           | Description                                                                                          | npm                                        |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| [`@workers-powertools/hono`](./packages/hono)                     | Hono middleware for logger, metrics, and idempotency — one package for all Hono integrations | `npm i @workers-powertools/hono`           |
+| Package | Description | npm |
+| --- | --- | --- |
+| [`@workers-powertools/hono`](./packages/hono) | Hono middleware for logger, metrics, and idempotency — one package for all Hono integrations | `npm i @workers-powertools/hono` |
 
 ## Removed packages
 
@@ -168,12 +168,13 @@ export class SlideBuilder extends DurableObject {
 ```
 
 > **Which mode to use:**
-> | Context | Mode | Call |
-> |---|---|---|
-> | Worker fetch handler | Buffered (default) | `ctx.waitUntil(metrics.flush())` |
-> | DO RPC with `this.ctx` available | Buffered | `this.ctx.waitUntil(metrics.flush())` |
-> | DO RPC without ctx | Buffered | `metrics.flushSync()` |
-> | DO alarm / queue consumer | Auto-flush | `autoFlush: true`, no flush call needed |
+>
+> | Context                          | Mode               | Call                                    |
+> | -------------------------------- | ------------------ | --------------------------------------- |
+> | Worker fetch handler             | Buffered (default) | `ctx.waitUntil(metrics.flush())`        |
+> | DO RPC with `this.ctx` available | Buffered           | `this.ctx.waitUntil(metrics.flush())`   |
+> | DO RPC without ctx               | Buffered           | `metrics.flushSync()`                   |
+> | DO alarm / queue consumer        | Auto-flush         | `autoFlush: true`, no flush call needed |
 
 ### Idempotency
 
@@ -478,12 +479,12 @@ Workers exports OpenTelemetry-compatible traces and logs to any OTLP/HTTP endpoi
 
 **Platform recommendations:**
 
-| Platform                                             | Best for                                                                     | Free tier             |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------- |
-| [Honeycomb](https://honeycomb.io)                    | Wide event querying, BubbleUp anomaly detection, best DX for structured logs | 20M events/month      |
-| [Axiom](https://axiom.co)                            | Fast ingestion, excellent Workers integration, low cost at scale             | 500GB/month           |
-| [Grafana Cloud](https://grafana.com/products/cloud/) | Full OSS stack (Loki + Tempo + Grafana), self-hostable                       | 50GB logs/month       |
-| [Sentry](https://sentry.io)                          | Error tracking + performance in one tool                                     | 5K transactions/month |
+| Platform | Best for | Free tier |
+| --- | --- | --- |
+| [Honeycomb](https://honeycomb.io) | Wide event querying, BubbleUp anomaly detection, best DX for structured logs | 20M events/month |
+| [Axiom](https://axiom.co) | Fast ingestion, excellent Workers integration, low cost at scale | 500GB/month |
+| [Grafana Cloud](https://grafana.com/products/cloud/) | Full OSS stack (Loki + Tempo + Grafana), self-hostable | 50GB logs/month |
+| [Sentry](https://sentry.io) | Error tracking + performance in one tool | 5K transactions/month |
 
 With an OTLP destination you get a proper trace waterfall showing:
 

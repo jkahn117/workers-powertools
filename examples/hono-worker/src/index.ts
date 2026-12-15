@@ -98,8 +98,7 @@ const app = new Hono<{ Bindings: Env; Variables: LoggerVariables }>();
 app.use(injectLogger());
 app.use(
   injectMetrics(metrics, {
-    backendFactory: (env) =>
-      new PipelinesBackend({ binding: env["METRICS_PIPELINE"] as PipelineBinding }),
+    backendFactory: (env) => new PipelinesBackend({ binding: env["METRICS_PIPELINE"] as PipelineBinding }),
   }),
 );
 

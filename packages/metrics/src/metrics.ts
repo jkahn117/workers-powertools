@@ -49,9 +49,7 @@ export class Metrics extends PowertoolsBase {
       typeof globalThis !== "undefined"
         ? // A namespace a deployment sets as a global; passed through as it is.
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-          ((globalThis as Record<string, unknown>)["POWERTOOLS_METRICS_NAMESPACE"] as
-            | string
-            | undefined)
+          ((globalThis as Record<string, unknown>)["POWERTOOLS_METRICS_NAMESPACE"] as string | undefined)
         : undefined,
       "default_namespace",
     );
@@ -121,12 +119,7 @@ export class Metrics extends PowertoolsBase {
    * metrics.addMetric("orderLatency", MetricUnit.Milliseconds, 142, { route: "/orders" });
    * metrics.addMetric("itemCreated", MetricUnit.Count, 1);
    */
-  addMetric(
-    name: string,
-    unit: MetricUnit,
-    value: number,
-    dimensions?: Record<string, string>,
-  ): void {
+  addMetric(name: string, unit: MetricUnit, value: number, dimensions?: Record<string, string>): void {
     const entry: MetricEntry = {
       name,
       unit,

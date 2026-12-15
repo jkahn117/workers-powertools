@@ -111,10 +111,7 @@ function readTraceId(ctx: TracingContext | undefined): string | undefined {
   }
 }
 
-function pickCf(
-  request: Request | undefined,
-  keys: ReadonlyArray<string> | undefined,
-): Fields | undefined {
+function pickCf(request: Request | undefined, keys: ReadonlyArray<string> | undefined): Fields | undefined {
   const source = (request as { cf?: Fields } | undefined)?.cf;
   if (!source || !keys) {
     return undefined;
@@ -148,10 +145,7 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const env = (options.env ?? {}) as Fields;
   const startedAt = Date.now();
-  const floor =
-    SEVERITY[
-      parseFloor(options.level) ?? parseFloor(env["POWERTOOLS_LOG_LEVEL"]) ?? "info"
-    ];
+  const floor = SEVERITY[parseFloor(options.level) ?? parseFloor(env["POWERTOOLS_LOG_LEVEL"]) ?? "info"];
   const envService = env["POWERTOOLS_SERVICE_NAME"];
   const headers = request?.headers;
   const method = request?.method;
@@ -159,15 +153,8 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
 
   // Values derived from the inputs. Fields set by the caller override them.
   const context: Fields = {
-    service:
-      options.service ||
-      (typeof envService === "string" && envService) ||
-      "service_undefined",
-    requestId:
-      options.requestId ||
-      headers?.get("x-request-id") ||
-      headers?.get("cf-ray") ||
-      crypto.randomUUID(),
+    service: options.service || (typeof envService === "string" && envService) || "service_undefined",
+    requestId: options.requestId || headers?.get("x-request-id") || headers?.get("cf-ray") || crypto.randomUUID(),
     traceId: readTraceId(options.ctx),
     operation: options.operation,
     method,
@@ -253,10 +240,7 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
       }
       emitted = true;
       // Sampling is decided here so an error recorded late in the request is never dropped.
-      if (
-        SEVERITY[level] < floor ||
-        (level !== "error" && sampleRate < 1 && Math.random() >= sampleRate)
-      ) {
+      if (SEVERITY[level] < floor || (level !== "error" && sampleRate < 1 && Math.random() >= sampleRate)) {
         return;
       }
 
@@ -267,9 +251,7 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
           level,
           message:
             message ??
-            (method
-              ? `${method} ${typeof route === "string" ? route : path}`
-              : (context["operation"] ?? "event")),
+            (method ? `${method} ${typeof route === "string" ? route : path}` : (context["operation"] ?? "event")),
           timestamp: new Date(startedAt).toISOString(),
           durationMs: Date.now() - startedAt,
           requestLogs: records.length > 1 ? records : undefined,

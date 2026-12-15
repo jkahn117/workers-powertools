@@ -8,9 +8,7 @@ export function extractKeyFromEvent(event: unknown, keyPath: string): string {
 
   for (const part of parts) {
     if (current === null || current === undefined || typeof current !== "object") {
-      throw new Error(
-        `Cannot extract idempotency key: path "${keyPath}" not found in event.`,
-      );
+      throw new Error(`Cannot extract idempotency key: path "${keyPath}" not found in event.`);
     }
     // Any non-null object is read by key.
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion

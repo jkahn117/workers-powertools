@@ -57,9 +57,7 @@ export function makeIdempotent<TEvent, TResult>(
       idempotencyKey,
       status: "IN_PROGRESS",
       expiresAt,
-      payloadHash: config.payloadValidationEnabled
-        ? await hashPayload(JSON.stringify(event))
-        : undefined,
+      payloadHash: config.payloadValidationEnabled ? await hashPayload(JSON.stringify(event)) : undefined,
     });
 
     try {

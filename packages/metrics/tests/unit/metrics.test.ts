@@ -193,9 +193,7 @@ describe("Metrics / dimensions", () => {
     metrics.addMetric("hits", MetricUnit.Count, 1, { environment: "staging" });
     await metrics.flush();
 
-    expect(backend.writtenEntries[0]?.entries[0]?.dimensions["environment"]).toBe(
-      "staging",
-    );
+    expect(backend.writtenEntries[0]?.entries[0]?.dimensions["environment"]).toBe("staging");
   });
 
   it("different metrics can have different dimensions", async () => {
@@ -283,9 +281,7 @@ describe("Metrics / flush", () => {
 
     await metrics.flush();
 
-    expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining("No backend configured"),
-    );
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("No backend configured"));
     vi.restoreAllMocks();
   });
 
@@ -333,9 +329,7 @@ describe("Metrics / flushSync", () => {
 
     metrics.flushSync();
 
-    expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining("No backend configured"),
-    );
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("No backend configured"));
     vi.restoreAllMocks();
   });
 });

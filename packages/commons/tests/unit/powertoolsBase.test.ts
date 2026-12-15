@@ -9,12 +9,7 @@ class TestUtil extends PowertoolsBase {
   getDevMode() {
     return this.devMode;
   }
-  testResolveConfig<T>(
-    explicit: T | undefined,
-    env: string | undefined,
-    fallback: T,
-    parser?: (raw: string) => T,
-  ) {
+  testResolveConfig<T>(explicit: T | undefined, env: string | undefined, fallback: T, parser?: (raw: string) => T) {
     return this.resolveConfig(explicit, env, fallback, parser);
   }
 }

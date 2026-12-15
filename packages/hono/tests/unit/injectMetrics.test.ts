@@ -13,18 +13,9 @@ function makeExecutionCtx() {
 }
 
 /** Use app.fetch() so Hono receives a real ExecutionContext. */
-async function fetchWithCtx(
-  app: Hono,
-  path: string,
-  env: Record<string, unknown>,
-  ctx = makeExecutionCtx(),
-) {
+async function fetchWithCtx(app: Hono, path: string, env: Record<string, unknown>, ctx = makeExecutionCtx()) {
   const req = new Request(`http://localhost${path}`);
-  const res = await app.fetch(
-    req,
-    env,
-    ctx as unknown as Parameters<typeof app.fetch>[2],
-  );
+  const res = await app.fetch(req, env, ctx as unknown as Parameters<typeof app.fetch>[2]);
   return { res, ctx };
 }
 
@@ -193,9 +184,7 @@ describe("injectMetrics (Hono middleware)", () => {
     await app.request("/items/1");
     await app.request("/elsewhere");
 
-    const routes = written.flatMap((entry) =>
-      entry.name === "request_count" ? [entry.dimensions["route"]] : [],
-    );
+    const routes = written.flatMap((entry) => (entry.name === "request_count" ? [entry.dimensions["route"]] : []));
     expect(routes).toEqual(["/items/:id", "/*"]);
   });
 });

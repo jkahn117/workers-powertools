@@ -17,13 +17,7 @@ import { resolve, join } from "node:path";
 const ROOT = resolve(import.meta.dirname, "..");
 
 /** Packages to validate — keep in sync with the workspace packages list. */
-const PACKAGES = [
-  "packages/commons",
-  "packages/logger",
-  "packages/metrics",
-  "packages/idempotency",
-  "packages/hono",
-];
+const PACKAGES = ["packages/commons", "packages/logger", "packages/metrics", "packages/idempotency", "packages/hono"];
 
 /**
  * Recursively collect all string values from an `exports` condition object.
@@ -86,9 +80,7 @@ for (const pkgDir of PACKAGES) {
 }
 
 if (failed) {
-  console.error(
-    "\nExports check failed — one or more declared export paths are missing from dist.",
-  );
+  console.error("\nExports check failed — one or more declared export paths are missing from dist.");
   process.exit(1);
 } else {
   console.log("\nAll declared export paths exist.");

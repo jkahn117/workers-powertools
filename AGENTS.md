@@ -52,25 +52,25 @@ Workers are extremely sensitive to bundle size — cold start cost, CPU time lim
 
 Add a size check script to CI that fails if any package exceeds its budget:
 
-| Package                              | Gzipped size budget |
-| ------------------------------------ | ------------------- |
-| `@workers-powertools/commons`        | 2 KB                |
-| `@workers-powertools/logger`         | 6 KB                |
-| `@workers-powertools/metrics`        | 4 KB                |
-| `@workers-powertools/idempotency`    | 6 KB                |
-| `@workers-powertools/hono`           | 4 KB                |
+| Package                           | Gzipped size budget |
+| --------------------------------- | ------------------- |
+| `@workers-powertools/commons`     | 2 KB                |
+| `@workers-powertools/logger`      | 6 KB                |
+| `@workers-powertools/metrics`     | 4 KB                |
+| `@workers-powertools/idempotency` | 6 KB                |
+| `@workers-powertools/hono`        | 4 KB                |
 
 These budgets are initial estimates and should be tightened once baseline measurements are established.
 
 Current baseline (post-implementation, for reference):
 
-| Package                              | Gzipped (actual) |
-| ------------------------------------ | ---------------- |
-| `@workers-powertools/commons`        | 843 B            |
-| `@workers-powertools/logger`         | 1.9 KB           |
-| `@workers-powertools/metrics`        | 2.0 KB           |
-| `@workers-powertools/idempotency`    | 383 B            |
-| `@workers-powertools/hono`           | 176 B            |
+| Package                           | Gzipped (actual) |
+| --------------------------------- | ---------------- |
+| `@workers-powertools/commons`     | 843 B            |
+| `@workers-powertools/logger`      | 1.9 KB           |
+| `@workers-powertools/metrics`     | 2.0 KB           |
+| `@workers-powertools/idempotency` | 383 B            |
+| `@workers-powertools/hono`        | 176 B            |
 
 The `hono` figure is the `dist/index.js` entry, which only re-exports chunks. The logger middleware bundled with its chunks and `@workers-powertools/logger`, `hono` external, is 2.9 KB gzipped (1.1 KB with the logger external as well). The logger's `dist/index.js` is whitespace-minified (`minifyWhitespace` in its `tsup.config.ts`) to stay within its 2 KB target.
 

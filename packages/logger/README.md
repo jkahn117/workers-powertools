@@ -89,16 +89,16 @@ async queue(batch: MessageBatch, env: Env, ctx: ExecutionContext) {
 
 ## Methods
 
-| Method                     | What it does                                                                                     |
-| -------------------------- | ------------------------------------------------------------------------------------------------ |
-| `set(fields)`              | Deep-merges plain objects into the event. Arrays and other values replace the previous value.    |
-| `debug(message, fields?)`  | Recorded only when the floor is `debug`. Never sets the level or message.                         |
-| `info(message, fields?)`   | Records an info call.                                                                            |
-| `warn(message, fields?)`   | Records a warning. The event level becomes at least `warn`.                                       |
-| `error(message, details?)` | Records an error. The event level becomes `error`.                                               |
-| `setRoute(route)`          | Sets the route template, such as `/items/:id`.                                                   |
-| `emit(extra?)`             | Merges `extra`, adds `durationMs` and writes the line. Later calls are ignored.                    |
-| `emitted`                  | `true` once `emit()` has run.                                                                    |
+| Method | What it does |
+| --- | --- |
+| `set(fields)` | Deep-merges plain objects into the event. Arrays and other values replace the previous value. |
+| `debug(message, fields?)` | Recorded only when the floor is `debug`. Never sets the level or message. |
+| `info(message, fields?)` | Records an info call. |
+| `warn(message, fields?)` | Records a warning. The event level becomes at least `warn`. |
+| `error(message, details?)` | Records an error. The event level becomes `error`. |
+| `setRoute(route)` | Sets the route template, such as `/items/:id`. |
+| `emit(extra?)` | Merges `extra`, adds `durationMs` and writes the line. Later calls are ignored. |
+| `emitted` | `true` once `emit()` has run. |
 
 The level methods write nothing. The `fields` they take are merged into the event like `set()`. When the event is written:
 
@@ -197,14 +197,14 @@ The built-in patterns are `card`, `email`, `ipv4` and `jwt`.
 
 1.0 replaces the `Logger` class with `createLogger()`. Create the logger inside the handler for each request instead of at module scope.
 
-| 0.x                                                                  | 1.0                                                     |
-| -------------------------------------------------------------------- | ------------------------------------------------------- |
-| `new Logger({ serviceName })` at module scope                        | `createLogger({ service, request, env, ctx })` per request |
-| `logger.addContext(request, ctx, env)`, `resetContext()`             | Pass `request`, `env` and `ctx` to `createLogger`        |
-| `logger.createEvent()`, `event.set()`, `event.emit()`                | `log.set()`, `log.emit()`                               |
-| `logger.info()` writes a line immediately                            | `log.info()` records a call; `emit()` writes one line    |
-| `persistentKeys`, `appendPersistentKeys`, `appendTemporaryKeys`      | `log.set()`                                             |
-| `child()`, `withComponent()`, `withRpcContext()`                     | Create a logger per call with `operation`                |
-| `correlation_id`, `duration_ms`, `error_name`, `error_message`       | `requestId`, `durationMs`, `error.name`, `error.message` |
-| Levels `TRACE`, `CRITICAL`; log buffering; `debugSampleRate`          | Removed                                                 |
-| `redact: { enabled, patterns }`                                      | `redact: createRedactor(patterns)`                      |
+| 0.x | 1.0 |
+| --- | --- |
+| `new Logger({ serviceName })` at module scope | `createLogger({ service, request, env, ctx })` per request |
+| `logger.addContext(request, ctx, env)`, `resetContext()` | Pass `request`, `env` and `ctx` to `createLogger` |
+| `logger.createEvent()`, `event.set()`, `event.emit()` | `log.set()`, `log.emit()` |
+| `logger.info()` writes a line immediately | `log.info()` records a call; `emit()` writes one line |
+| `persistentKeys`, `appendPersistentKeys`, `appendTemporaryKeys` | `log.set()` |
+| `child()`, `withComponent()`, `withRpcContext()` | Create a logger per call with `operation` |
+| `correlation_id`, `duration_ms`, `error_name`, `error_message` | `requestId`, `durationMs`, `error.name`, `error.message` |
+| Levels `TRACE`, `CRITICAL`; log buffering; `debugSampleRate` | Removed |
+| `redact: { enabled, patterns }` | `redact: createRedactor(patterns)` |

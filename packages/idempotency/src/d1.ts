@@ -119,9 +119,6 @@ export class D1PersistenceLayer implements PersistenceLayer {
   }
 
   async deleteRecord(idempotencyKey: string): Promise<void> {
-    await this.binding
-      .prepare(`DELETE FROM ${this.tableName} WHERE idempotency_key = ?`)
-      .bind(idempotencyKey)
-      .run();
+    await this.binding.prepare(`DELETE FROM ${this.tableName} WHERE idempotency_key = ?`).bind(idempotencyKey).run();
   }
 }

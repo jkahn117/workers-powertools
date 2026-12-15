@@ -1,10 +1,6 @@
 import { createMiddleware } from "hono/factory";
 import { createLogger } from "@workers-powertools/logger";
-import type {
-  CreateLoggerOptions,
-  ErrorDetails,
-  Logger,
-} from "@workers-powertools/logger";
+import type { CreateLoggerOptions, ErrorDetails, Logger } from "@workers-powertools/logger";
 import { executionContextOf, handlerRoutePath, traceRoutes } from "./context";
 
 /**

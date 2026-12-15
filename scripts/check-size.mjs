@@ -90,7 +90,9 @@ function collectModuleGraph(entryPath) {
 
 /** Gzipped size of the files concatenated, as a bundler would inline them. */
 function measureGraph(filePaths) {
-  const combined = filePaths.map((filePath) => readFileSync(filePath, "utf8").replaceAll(SOURCE_MAP_COMMENT, "")).join("\n");
+  const combined = filePaths
+    .map((filePath) => readFileSync(filePath, "utf8").replaceAll(SOURCE_MAP_COMMENT, ""))
+    .join("\n");
   return gzipSync(combined).byteLength;
 }
 
@@ -126,7 +128,9 @@ console.log("Package size report (gzipped; each export with the chunks it import
 for (const result of results) {
   const status = result.withinBudget ? "PASS" : "FAIL";
   const fileCount = result.files === 1 ? "1 file" : `${result.files} files`;
-  console.log(`${status} ${result.label}: ${formatBytes(result.gzippedSize)} / ${formatBytes(result.budgetBytes)} (${result.gzippedSize} B, ${fileCount})`);
+  console.log(
+    `${status} ${result.label}: ${formatBytes(result.gzippedSize)} / ${formatBytes(result.budgetBytes)} (${result.gzippedSize} B, ${fileCount})`,
+  );
 }
 
 const failures = results.filter((result) => !result.withinBudget);
@@ -134,7 +138,9 @@ const failures = results.filter((result) => !result.withinBudget);
 if (failures.length > 0) {
   console.error("\nBundle size budget exceeded:");
   for (const failure of failures) {
-    console.error(`- ${failure.label}: ${formatBytes(failure.gzippedSize)} exceeds ${formatBytes(failure.budgetBytes)}`);
+    console.error(
+      `- ${failure.label}: ${formatBytes(failure.gzippedSize)} exceeds ${formatBytes(failure.budgetBytes)}`,
+    );
   }
   process.exit(1);
 }

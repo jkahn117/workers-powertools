@@ -85,11 +85,7 @@ export class KVPersistenceLayer implements PersistenceLayer {
   async updateRecord(record: IdempotencyRecord): Promise<void> {
     const ttlSeconds = Math.max(1, Math.ceil((record.expiresAt - Date.now()) / 1000));
 
-    await this.binding.put(
-      this.buildKey(record.idempotencyKey),
-      JSON.stringify(record),
-      { expirationTtl: ttlSeconds },
-    );
+    await this.binding.put(this.buildKey(record.idempotencyKey), JSON.stringify(record), { expirationTtl: ttlSeconds });
   }
 
   async deleteRecord(idempotencyKey: string): Promise<void> {

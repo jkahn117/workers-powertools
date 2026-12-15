@@ -162,9 +162,7 @@ describe("createLogger", () => {
 
     it("ignores a __proto__ key", () => {
       const log = createLogger({ requestId: "r" });
-      log.set(
-        JSON.parse(`{"__proto__":{"polluted":true},"ok":1}`) as Record<string, unknown>,
-      );
+      log.set(JSON.parse(`{"__proto__":{"polluted":true},"ok":1}`) as Record<string, unknown>);
       log.emit();
       expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
       expect(onlyEvent()["ok"]).toBe(1);
@@ -202,10 +200,7 @@ describe("createLogger", () => {
     it("falls back to the operation, then to 'event'", () => {
       createLogger({ operation: "processBatch" }).emit();
       createLogger({}).emit();
-      expect(output.map((line) => line.event["message"])).toEqual([
-        "processBatch",
-        "event",
-      ]);
+      expect(output.map((line) => line.event["message"])).toEqual(["processBatch", "event"]);
     });
 
     it("emits the most severe level and its most recent message", () => {
@@ -273,9 +268,10 @@ describe("createLogger", () => {
       expect(event["level"]).toBe("info");
       expect(event["message"]).toBe("handled");
       expect(event["key"]).toBe("k");
-      expect(
-        (event["requestLogs"] as Array<{ level: string }>).map((record) => record.level),
-      ).toEqual(["info", "debug"]);
+      expect((event["requestLogs"] as Array<{ level: string }>).map((record) => record.level)).toEqual([
+        "info",
+        "debug",
+      ]);
     });
   });
 
@@ -513,11 +509,7 @@ describe("createLogger", () => {
       createLogger({ service: "opt", env: { POWERTOOLS_SERVICE_NAME: "env" } }).emit();
       createLogger({ env: { POWERTOOLS_SERVICE_NAME: "env" } }).emit();
       createLogger({}).emit();
-      expect(output.map((line) => line.event["service"])).toEqual([
-        "opt",
-        "env",
-        "service_undefined",
-      ]);
+      expect(output.map((line) => line.event["service"])).toEqual(["opt", "env", "service_undefined"]);
     });
   });
 
@@ -585,10 +577,7 @@ describe("createLogger", () => {
               throw new Error("cannot redact arrays");
             }
           }
-          event["message"] = String(event["message"]).replace(
-            "jane@example.com",
-            "[EMAIL]",
-          );
+          event["message"] = String(event["message"]).replace("jane@example.com", "[EMAIL]");
         },
       });
       log.set({ list: [1] });

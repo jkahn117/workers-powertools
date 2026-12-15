@@ -8,8 +8,4 @@
 
 export { makeIdempotent, IdempotencyConflictError } from "./makeIdempotent";
 export { IdempotencyConfig } from "./config";
-export type {
-  PersistenceLayer,
-  IdempotencyRecord,
-  IdempotencyStatus,
-} from "./persistence";
+export type { PersistenceLayer, IdempotencyRecord, IdempotencyStatus } from "./persistence";

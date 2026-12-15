@@ -5,8 +5,7 @@ import { BUILTIN_REDACT_PATTERNS, createRedactor } from "../../src/redact";
 afterEach(() => vi.restoreAllMocks());
 
 // A fresh parsed array whose item has an own "__proto__" key.
-const items = (): Array<unknown> =>
-  JSON.parse(`[{"__proto__":{"email":"jane@example.com"},"ok":1}]`) as Array<unknown>;
+const items = (): Array<unknown> => JSON.parse(`[{"__proto__":{"email":"jane@example.com"},"ok":1}]`) as Array<unknown>;
 
 function capture(): Array<Record<string, unknown>> {
   const lines: Array<Record<string, unknown>> = [];
@@ -26,8 +25,7 @@ describe("@workers-powertools/logger/redact", () => {
     log.set({
       user: { email: "jane@example.com", ips: ["203.0.113.9"] },
       card: "4111 1111 1111 1111",
-      token:
-        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+      token: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
     });
     log.warn("Login from jane@example.com");
     log.emit();
@@ -69,9 +67,7 @@ describe("@workers-powertools/logger/redact", () => {
     const lines = capture();
     createLogger({ requestId: "r" }).emit({ items: items() });
     createLogger({ requestId: "r", redact: createRedactor() }).emit({ items: items() });
-    const [plain, redacted] = lines.map(
-      (line) => (line["items"] as Array<Record<string, unknown>>)[0]!,
-    );
+    const [plain, redacted] = lines.map((line) => (line["items"] as Array<Record<string, unknown>>)[0]!);
     expect(Object.keys(plain!)).toEqual(["__proto__", "ok"]);
     expect(Object.keys(redacted!)).toEqual(["__proto__", "ok"]);
     expect(redacted!["__proto__"]).toEqual({ email: "[REDACTED_EMAIL]" });

@@ -62,10 +62,7 @@ export interface InjectMetricsOptions {
  *   backendFactory: (env) => new AnalyticsEngineBackend({ binding: env.ANALYTICS }),
  * }));
  */
-export function injectMetrics(
-  metrics: Metrics,
-  options?: InjectMetricsOptions,
-) {
+export function injectMetrics(metrics: Metrics, options?: InjectMetricsOptions) {
   return createMiddleware(async (c, next) => {
     // c.env is undefined under app.request() without bindings. Hono types it as `any`
     // when the middleware declares no bindings.
@@ -100,12 +97,7 @@ export function injectMetrics(
         status: String(c.res.status),
       };
 
-      metrics.addMetric(
-        "request_duration",
-        MetricUnit.Milliseconds,
-        Date.now() - startTime,
-        httpDimensions,
-      );
+      metrics.addMetric("request_duration", MetricUnit.Milliseconds, Date.now() - startTime, httpDimensions);
       metrics.addMetric("request_count", MetricUnit.Count, 1, httpDimensions);
     } finally {
       if (executionCtx) {

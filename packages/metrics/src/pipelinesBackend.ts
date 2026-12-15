@@ -86,10 +86,7 @@ export class PipelinesBackend implements MetricsBackend {
     void this.binding.send(records);
   }
 
-  private buildRecords(
-    entries: Array<MetricEntry>,
-    context: MetricContext,
-  ): Array<Record<string, unknown>> {
+  private buildRecords(entries: Array<MetricEntry>, context: MetricContext): Array<Record<string, unknown>> {
     return entries.map((entry) => {
       const record: Record<string, unknown> = {
         namespace: context.namespace,
