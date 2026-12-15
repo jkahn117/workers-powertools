@@ -3,6 +3,7 @@ import type { Metrics, MetricsBackend } from "@workers-powertools/metrics";
 import { MetricUnit } from "@workers-powertools/metrics";
 import type { PipelineBinding } from "@workers-powertools/metrics/pipelines";
 import { PipelinesBackend } from "@workers-powertools/metrics/pipelines";
+import { executionContextOf, handlerRoutePath, traceRoutes } from "./context";
 
 /**
  * Options for the injectMetrics middleware.
@@ -35,7 +36,13 @@ export interface InjectMetricsOptions {
  * Resolves the metrics backend on the first request (or when the binding
  * reference changes), records request duration and count with per-metric
  * dimensions (route, method, status), and flushes asynchronously via
- * ctx.waitUntil.
+ * ctx.waitUntil. Without an ExecutionContext (for example under
+ * `app.request()` in tests) the flush is awaited before the response.
+ *
+ * `route` is the template of the route whose handler answered, resolved as
+ * in `injectLogger`. When no handler route answered (an unmatched request,
+ * or a global middleware that returned early) it is the constant `/*`,
+ * never the raw path, which keeps the dimension low-cardinality.
  *
  * Dimensions are passed per-metric rather than accumulated on the Metrics
  * instance, avoiding concurrency hazards when multiple requests share the
@@ -60,7 +67,8 @@ export function injectMetrics(
   options?: InjectMetricsOptions,
 ) {
   return createMiddleware(async (c, next) => {
-    const env = c.env as Record<string, unknown>;
+    // c.env is undefined under app.request() without bindings.
+    const env = (c.env ?? {}) as Record<string, unknown>;
 
     if (options?.backendFactory) {
       metrics.setBackend(options.backendFactory(env));
@@ -76,12 +84,14 @@ export function injectMetrics(
     }
 
     const startTime = Date.now();
+    const executionCtx = executionContextOf(c);
+    traceRoutes(c);
 
     try {
       await next();
 
       const httpDimensions = {
-        route: c.req.routePath,
+        route: handlerRoutePath(c) ?? "/*",
         method: c.req.method,
         status: String(c.res.status),
       };
@@ -94,7 +104,11 @@ export function injectMetrics(
       );
       metrics.addMetric("request_count", MetricUnit.Count, 1, httpDimensions);
     } finally {
-      c.executionCtx.waitUntil(metrics.flush());
+      if (executionCtx) {
+        executionCtx.waitUntil(metrics.flush());
+      } else {
+        await metrics.flush();
+      }
     }
   });
 }

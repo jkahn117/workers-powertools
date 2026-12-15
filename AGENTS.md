@@ -42,8 +42,8 @@ Workers are extremely sensitive to bundle size — cold start cost, CPU time lim
 
 ### Rules
 
-- **Zero external runtime dependencies in core packages.** Every `dependency` entry in a core package `package.json` (`logger`, `metrics`, `tracer`, `idempotency`, `commons`) must be justified with an explicit comment explaining why it cannot be avoided. `devDependencies` and `peerDependencies` are exempt.
-- **Framework adapter packages** (`hono`, future `astro`, etc.) may depend on the framework itself as a `peerDependency` only — never as a bundled `dependency`.
+- **Zero external runtime dependencies in core packages.** Every `dependency` entry in a core package `package.json` (`logger`, `metrics`, `idempotency`, `commons`) must be justified with an explicit comment explaining why it cannot be avoided. `devDependencies` and `peerDependencies` are exempt.
+- **Framework adapter packages** (`hono`, etc.) may depend on the framework itself as a `peerDependency` only — never as a bundled `dependency`.
 - **No transitive bloat.** Before adding any dependency, check its own dependency tree. A package that pulls in 20 transitive dependencies is not acceptable even if the package itself is small.
 - **Bundle size is a first-class metric.** Every package must have its gzipped ESM output size tracked. If a change increases any package's gzipped size by more than 10%, it must be explicitly justified in the PR.
 - **Prefer minimal changes over framework-heavy rewrites.**
@@ -57,12 +57,8 @@ Add a size check script to CI that fails if any package exceeds its budget:
 | `@workers-powertools/commons`        | 2 KB                |
 | `@workers-powertools/logger`         | 6 KB                |
 | `@workers-powertools/metrics`        | 4 KB                |
-| `@workers-powertools/tracer`         | 5 KB                |
 | `@workers-powertools/idempotency`    | 6 KB                |
 | `@workers-powertools/hono`           | 4 KB                |
-| `@workers-powertools/agents`         | 2 KB                |
-| `@workers-powertools/tanstack-start` | 4 KB                |
-| `@workers-powertools/astro`          | 4 KB                |
 
 These budgets are initial estimates and should be tightened once baseline measurements are established.
 
@@ -70,15 +66,13 @@ Current baseline (post-implementation, for reference):
 
 | Package                              | Gzipped (actual) |
 | ------------------------------------ | ---------------- |
-| `@workers-powertools/commons`        | 707 B            |
-| `@workers-powertools/logger`         | 3.5 KB           |
-| `@workers-powertools/metrics`        | 2.2 KB           |
-| `@workers-powertools/tracer`         | 1.4 KB           |
-| `@workers-powertools/idempotency`    | 1.1 KB           |
-| `@workers-powertools/hono`           | 1.4 KB           |
-| `@workers-powertools/agents`         | 416 B            |
-| `@workers-powertools/tanstack-start` | 1.7 KB           |
-| `@workers-powertools/astro`          | TBD              |
+| `@workers-powertools/commons`        | 843 B            |
+| `@workers-powertools/logger`         | 1.9 KB           |
+| `@workers-powertools/metrics`        | 2.0 KB           |
+| `@workers-powertools/idempotency`    | 383 B            |
+| `@workers-powertools/hono`           | 176 B            |
+
+The `hono` figure is the `dist/index.js` entry, which only re-exports chunks. The logger middleware bundled with its chunks and `@workers-powertools/logger`, `hono` external, is 2.9 KB gzipped (1.1 KB with the logger external as well). The logger's `dist/index.js` is whitespace-minified (`minifyWhitespace` in its `tsup.config.ts`) to stay within its 2 KB target.
 
 ### Checking Bundle Size
 

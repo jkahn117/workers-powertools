@@ -1,7 +1,7 @@
 {
   "name": "@workers-powertools/logger",
   "version": "0.2.0",
-  "description": "Structured logging with Workers context enrichment for Cloudflare Workers",
+  "description": "Request-scoped wide-event logger for Cloudflare Workers",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,8 +12,8 @@
       "import": "./dist/index.js"
     },
     "./redact": {
-      "types": "./dist/redactPatterns.d.ts",
-      "import": "./dist/redactPatterns.js"
+      "types": "./dist/redact.d.ts",
+      "import": "./dist/redact.js"
     }
   },
   "files": [
@@ -26,9 +26,6 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "lint": "eslint src/"
-  },
-  "dependencies": {
-    "@workers-powertools/commons": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:"

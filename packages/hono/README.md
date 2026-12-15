@@ -1,10 +1,10 @@
 # @workers-powertools/hono
 
-Hono middleware adapters for all Workers Powertools utilities. A single package for integrating logger, metrics, tracer, and idempotency into your Hono application.
+Hono middleware adapters for all Workers Powertools utilities. One package for using the logger, metrics, and idempotency utilities in a Hono application.
 
 Part of [Workers Powertools](../../README.md) — a developer toolkit for observability and reliability best practices on Cloudflare Workers, inspired by [Powertools for AWS Lambda](https://docs.powertools.aws.dev/lambda/typescript/latest/).
 
-> **Framework adapters** — this is the Hono adapter. More framework adapters (Astro, etc.) may be added in the future. The core packages (`logger`, `metrics`, `tracer`, `idempotency`) are framework-agnostic and can be used directly in any Workers project.
+> **Framework adapters** — this is the Hono adapter. The core packages (`logger`, `metrics`, `idempotency`) are framework-agnostic and can be used directly in any Workers project.
 
 ## Installation
 
@@ -17,45 +17,86 @@ If you only want a single adapter surface, subpath exports are available:
 ```typescript
 import { injectLogger } from "@workers-powertools/hono/logger";
 import { injectMetrics } from "@workers-powertools/hono/metrics";
-import { injectTracer } from "@workers-powertools/hono/tracer";
 import { injectIdempotency } from "@workers-powertools/hono/idempotency";
 ```
 
 ## Middleware
 
-### `injectLogger(logger, options?)`
+### `injectLogger(options?)`
 
-Enriches the logger with request context (CF properties, correlation ID) before the handler runs, and clears temporary keys afterward.
+Creates one [request-scoped logger](../logger) per request, stores it as `c.var.log`, and writes one JSON line when the request finishes. Handlers add fields and decide the outcome. The middleware adds the rest after the handler returns:
 
-When `wideEvent` is enabled, creates a request-scoped `WideEvent` accessible via `c.get("wideEvent")` that auto-emits with `duration_ms` after the handler completes.
+- `route`: the template of the route whose handler produced the response, such as `/items/:id`. A later route that also matched but never ran, like an `app.get("*")` fallback, does not count. A middleware that returns early counts as the answering route, so an `app.use("/admin/*")` guard that returns 401 reports `/admin/*`. `route` is left out, and the message falls back to the path, when every route that ran called `next()` (a 404), or when a global `app.use()` middleware (template `/*`) answered.
+- `status`: `c.res.status`.
+- `c.error`: if the handler threw, the error is recorded with `log.error()`, so the event level is `error`. If the handler already recorded that same error with `c.var.log.error()` and rethrew it, the handler's message, `why`, `fix` and `link` are kept. If a different error was thrown, it becomes the event's message and `error`, and keeps the `why`, `fix` and `link` the handler recorded.
+
+If the handler calls `c.var.log.emit()` itself, the middleware writes nothing more. That includes a handler that calls `emit()` and then throws: its event is already written, so the thrown error is not added to it. It never reads `c.executionCtx` unguarded, so it works under `app.request()` in tests.
+
+With a streaming response (`c.body(stream)`, `streamText()`, `streamSSE()`), the event is written when the handler returns the `Response`, not when the body finishes. `durationMs` leaves out the time spent streaming, and log calls made from inside the stream are ignored, with one `console.warn`.
+
+Options are the [`createLogger` options](../logger#options) except `request`, `env` and `ctx`, which come from the Hono context.
 
 ```typescript
-import { injectLogger } from "@workers-powertools/hono";
-import type { WideEventVariables } from "@workers-powertools/hono/logger";
+import { Hono } from "hono";
+import { injectLogger, type LoggerVariables } from "@workers-powertools/hono";
 
-// Basic — no wide event
-app.use(injectLogger(logger));
+const app = new Hono<{ Bindings: Env; Variables: LoggerVariables }>();
+app.use(injectLogger({ service: "items-api" }));
 
-// With wide events (recommended)
-const app = new Hono<{ Variables: WideEventVariables }>();
-app.use(injectLogger(logger, { wideEvent: true }));
+app.post("/items/:id/archive", async (c) => {
+  const id = c.req.param("id");
+  c.var.log.set({ item: { id } });
+  if (!(await findItem(id))) {
+    // HTTP 200, but the event is a warning.
+    c.var.log.warn("Item not archived: not found");
+    return c.json({ archived: false });
+  }
+  c.var.log.info("Item archived");
+  return c.json({ archived: true });
+});
 
-app.get("/orders", (c) => {
-  c.get("wideEvent").set({ ordersFound: 42 });
-  return c.json(orders);
-  // wide event auto-emits: { message: "GET /orders", ordersFound: 42, duration_ms: ... }
+app.post("/pay", async (c) => {
+  try {
+    return c.json(await charge(c));
+  } catch (error) {
+    c.var.log.error("Payment failed", {
+      error,
+      why: "The card issuer declined the charge",
+      fix: "Ask the customer for another payment method",
+    });
+    return c.json({ error: "declined" }, 402);
+  }
 });
 ```
 
-`wideEvent` accepts `true`, a static string, or a `(request, routePath) => string` function for custom messages.
+Set the level floor with `POWERTOOLS_LOG_LEVEL`. With `"warn"`, only requests that recorded a warning or error produce a line:
+
+```jsonc
+// wrangler.jsonc
+{
+  "vars": { "POWERTOOLS_SERVICE_NAME": "items-api", "POWERTOOLS_LOG_LEVEL": "warn" },
+}
+```
+
+These lines come from the [hono-worker example](../../examples/hono-worker) under `wrangler dev`, with the stack trimmed:
+
+```json
+{"level":"info","message":"GET /items","timestamp":"2026-12-15T15:50:54.729Z","service":"hono-worker","requestId":"demo-success","method":"GET","path":"/items","route":"/items","status":200,"durationMs":0,"items":{"count":0}}
+{"level":"warn","message":"Item not archived: not found","timestamp":"2026-12-15T15:50:54.745Z","service":"hono-worker","requestId":"demo-warn","method":"POST","path":"/items/does-not-exist/archive","route":"/items/:id/archive","status":200,"durationMs":0,"item":{"id":"does-not-exist"}}
+{"level":"error","message":"Simulated failure","timestamp":"2026-12-15T15:50:54.762Z","service":"hono-worker","requestId":"demo-error","method":"GET","path":"/boom","route":"/boom","status":500,"durationMs":1,"error":{"name":"Error","message":"Simulated failure","stack":"Error: Simulated failure\n    at …"}}
+```
+
+Hono's default `onError` also prints the thrown error with `console.error`. Set your own `app.onError` if you want only the event line.
 
 ### `injectMetrics(metrics, options?)`
 
-Records `request_duration` and `request_count` metrics with `route`, `method`, and `status` dimensions, then flushes via `ctx.waitUntil()`.
+Records `request_duration` and `request_count` metrics with `route`, `method`, and `status` dimensions, then flushes via `ctx.waitUntil()`. Without an `ExecutionContext`, as under `app.request()` in tests, it awaits the flush instead.
+
+`route` is resolved as in `injectLogger`: the template of the route whose handler answered. When no handler route answered, it is the constant `/*`, never the raw path, so the dimension stays low-cardinality.
 
 ```typescript
 import { injectMetrics } from "@workers-powertools/hono";
-import { PipelinesBackend } from "@workers-powertools/metrics";
+import { PipelinesBackend, type PipelineBinding } from "@workers-powertools/metrics";
 
 // Default — uses env.METRICS_PIPELINE automatically
 app.use(injectMetrics(metrics));
@@ -70,18 +111,6 @@ app.use(
 ```
 
 The backend is only created once per binding reference — `setBackend()` is idempotent when the underlying binding hasn't changed.
-
-### `injectTracer(tracer)` *(deprecated)*
-
-> **Deprecated:** Cloudflare Workers has no API for custom spans. Use wide events via `injectLogger(logger, { wideEvent: true })` instead. The tracer module will be removed in a future major version.
-
-Extracts correlation ID, wraps the handler in a route-level span (`METHOD /path`), and annotates it with `http.method`, `http.route`, `http.url`, and `http.status`.
-
-```typescript
-import { injectTracer } from "@workers-powertools/hono";
-
-app.use(injectTracer(tracer));
-```
 
 ### `injectIdempotency(options)`
 
@@ -105,23 +134,22 @@ app.post(
 );
 ```
 
-## Full Example
+## Full example
 
 ```typescript
 import { Hono } from "hono";
-import { Logger } from "@workers-powertools/logger";
-import { Metrics, MetricUnit, PipelinesBackend } from "@workers-powertools/metrics";
-import type { PipelineBinding } from "@workers-powertools/metrics";
+import { Metrics } from "@workers-powertools/metrics";
+import { PipelinesBackend } from "@workers-powertools/metrics/pipelines";
+import type { PipelineBinding } from "@workers-powertools/metrics/pipelines";
 import {
   injectLogger,
   injectMetrics,
   injectIdempotency,
+  type LoggerVariables,
 } from "@workers-powertools/hono";
-import type { WideEventVariables } from "@workers-powertools/hono/logger";
 import { IdempotencyConfig } from "@workers-powertools/idempotency";
 import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
-const logger = new Logger();
 const metrics = new Metrics();
 
 let persistenceLayer: KVPersistenceLayer | undefined;
@@ -130,9 +158,9 @@ const idempotencyConfig = new IdempotencyConfig({
   expiresAfterSeconds: 3600,
 });
 
-const app = new Hono<{ Bindings: Env; Variables: WideEventVariables }>();
+const app = new Hono<{ Bindings: Env; Variables: LoggerVariables }>();
 
-app.use(injectLogger(logger, { wideEvent: true }));
+app.use(injectLogger());
 app.use(
   injectMetrics(metrics, {
     backendFactory: (env) =>
@@ -141,7 +169,7 @@ app.use(
 );
 
 app.get("/hello", (c) => {
-  c.get("wideEvent").set({ greeting: "hello" });
+  c.var.log.set({ greeting: "hello" });
   return c.json({ message: "hello" });
 });
 
@@ -152,11 +180,16 @@ app.post(
     return injectIdempotency({ persistenceLayer, config: idempotencyConfig })(c, next);
   },
   async (c) => {
-    const body = await c.req.json();
-    c.get("wideEvent").set({ action: "createOrder" });
+    const body = await c.req.json<{ orderId: string }>();
+    c.var.log.set({ order: { id: body.orderId } });
+    c.var.log.info("Order created");
     return c.json({ status: "created" }, 201);
   },
 );
 
 export default app;
 ```
+
+## Hono version
+
+The peer range is `hono@^4.10.0 || ^5.0.0`. On Hono 5, `route` is the route whose handler answered. On Hono 4.10 and later 4.x releases it is the last matched route, which is `/*` in an app with a catch-all route. Hono 4 also rethrows a thrown value that is not an `Error` instead of passing it to `onError`; the event is still written. To find the route whose handler answered, the middleware watches `c.req.routeIndex` while the request is dispatched: Hono's compose sets it before each matched route runs, and Hono 5 sets it back when that route's `next()` settles. If the property cannot be watched, or the restore is never seen (Hono 4 does not restore it), the middleware falls back to the last matched route, `routePath(c, -1)` from `hono/route`, and leaves `route` out when that is an `ALL` wildcard. Wrapping the final handler in `every()` from `hono/combine` also sets `routeIndex`, and can make `route` go missing for that route.

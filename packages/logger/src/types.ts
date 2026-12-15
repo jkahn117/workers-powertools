@@ -1,157 +1,92 @@
-import type { PowertoolsConfig, CorrelationIdConfig } from "@workers-powertools/commons";
-import type { RedactConfig } from "./redact";
+/** Severity of a recorded call or of the emitted event. */
+export type LogLevel = "debug" | "info" | "warn" | "error";
 
-/** Supported log levels, ordered by severity. */
-export type LogLevel =
-  | "TRACE"
-  | "DEBUG"
-  | "INFO"
-  | "WARN"
-  | "ERROR"
-  | "CRITICAL"
-  | "SILENT";
+/** Minimum level written. `silent` writes nothing. Matched case-insensitively. */
+export type LogLevelFloor = LogLevel | "silent";
 
-/** Numeric mapping for log level comparison. */
-export const LOG_LEVEL_VALUE: Record<LogLevel, number> = {
-  TRACE: 0,
-  DEBUG: 10,
-  INFO: 20,
-  WARN: 30,
-  ERROR: 40,
-  CRITICAL: 50,
-  SILENT: 100,
-};
+/** Structured fields accepted by `set`, the level methods and `emit`. */
+export type Fields = Record<string, unknown>;
 
 /**
- * Configuration for the Logger utility.
+ * Details accepted by `log.error()`. `error`, `why`, `fix` and `link` are
+ * emitted under the event's `error` object; any other key is merged into
+ * the event like `set()`.
  */
-export interface LoggerConfig extends PowertoolsConfig {
-  /** Minimum log level to emit. Defaults to "INFO". */
-  logLevel?: LogLevel;
-
-  /**
-   * Key-value pairs appended to every log entry.
-   * Useful for environment, version, deployment ID, etc.
-   */
-  persistentKeys?: Record<string, unknown>;
-
-  /** Configuration for correlation ID extraction. */
-  correlationIdConfig?: CorrelationIdConfig;
-
-  /**
-   * Percentage of requests (0-1) that should log at DEBUG level
-   * regardless of the configured logLevel. This is independent of
-   * the wrangler head_sampling_rate which controls whether a request
-   * is logged at all.
-   * @default 0
-   */
-  debugSampleRate?: number;
-
-  /**
-   * Two-tier sampling: percentage of requests (0-1) for which non-error
-   * logs (TRACE through WARN) are emitted. ERROR and CRITICAL always
-   * emit regardless of this setting.
-   *
-   * Set to 1 (default) to emit all logs. Set to 0.1 to emit non-error
-   * logs for only 10% of requests while still capturing every error.
-   * @default 1
-   */
-  sampleRate?: number;
-
-  /**
-   * When true, buffer logs below the configured level and flush
-   * them all if an error occurs during the request. Flushed via
-   * ctx.waitUntil to avoid blocking the response.
-   * @default false
-   */
-  logBufferingEnabled?: boolean;
-
-  /**
-   * Maximum number of log entries to keep in the buffer when
-   * `logBufferingEnabled` is true. Once the cap is reached, the
-   * oldest entries are discarded to make room. Set to 0 for
-   * unlimited (not recommended in production).
-   * @default 1000
-   */
-  maxBufferSize?: number;
-
-  /**
-   * PII redaction configuration. When enabled, string values in log entries
-   * are scanned for common PII patterns (credit cards, emails, IPs, JWTs)
-   * and replaced with `[REDACTED_*]` placeholders before output.
-   */
-  redact?: RedactConfig;
-}
-
-/**
- * Context passed to withRpcContext() for DO/WorkerEntrypoint RPC methods.
- * None of the fields are required — provide whatever is available at the
- * callsite. The logger will include any non-undefined values in every log
- * entry until the returned handle is disposed.
- */
-export interface RpcContext {
-  /**
-   * Correlation ID from the calling Worker, propagated through the RPC
-   * boundary explicitly since there is no Request object in RPC methods.
-   */
-  correlationId?: string;
-
-  /** Name of the Durable Object or WorkerEntrypoint class. */
-  agent?: string;
-
-  /** Name of the specific RPC method being invoked. */
-  operation?: string;
-
-  /**
-   * Unique identifier for the DO instance (e.g. ctx.id.toString() or
-   * a logical name meaningful to the application).
-   */
-  instanceId?: string;
-
-  /** Any additional fields to include in every log entry for this context. */
-  extra?: Record<string, unknown>;
-}
-
-/**
- * A disposable handle returned by withRpcContext().
- * Implements Symbol.dispose so it can be used with the `using` keyword
- * (TC39 explicit resource management) for automatic cleanup on scope exit,
- * including early returns and thrown exceptions.
- *
- * @example
- * async generateSlides(prompt: string, correlationId: string) {
- *   using _ctx = logger.withRpcContext({ correlationId, agent: "SlideBuilder", operation: "generateSlides" });
- *   logger.info("generating slides"); // automatically cleaned up on exit
- * }
- */
-export interface RpcContextHandle {
-  [Symbol.dispose](): void;
-}
-
-/**
- * Structured error context for actionable error diagnostics.
- *
- * Inspired by evlog's structured errors — attach human-readable
- * guidance so operators can diagnose issues directly from logs.
- */
-export interface StructuredErrorInfo {
-  /** The underlying Error object. */
-  error: Error;
-  /** Why the error happened (root cause). */
+export interface ErrorDetails extends Fields {
+  /** The thrown value. Normalised to `{ name, message, stack }`. */
+  error?: unknown;
+  /** Why the failure happened. */
   why?: string;
-  /** How to fix or recover from the error. */
+  /** What the operator or caller can do about it. */
   fix?: string;
-  /** Link to relevant docs, runbook, or dashboard. */
+  /** Link to a runbook, dashboard or doc. */
   link?: string;
 }
 
-/**
- * A structured log entry emitted by the Logger.
- */
-export interface LogEntry {
+/** One level-method call, as it appears in `requestLogs`. */
+export interface LogRecord {
   level: LogLevel;
   message: string;
   timestamp: string;
-  service: string;
-  [key: string]: unknown;
+}
+
+/**
+ * The part of the Workers `ExecutionContext` the logger reads, useful for
+ * building a fake context in tests.
+ */
+export interface TracingContext {
+  tracing?: {
+    getActiveSpan?: () =>
+      | { spanContext?: () => { traceId?: string } | undefined }
+      | undefined;
+  };
+}
+
+/** Options for `createLogger`. Every field is optional. */
+export interface CreateLoggerOptions {
+  /** Service name. Falls back to `env.POWERTOOLS_SERVICE_NAME`, then `"service_undefined"`. */
+  service?: string;
+  /** Incoming request. Supplies `method`, `path`, `requestId` and opted-in `cf` keys. */
+  request?: Request;
+  /** Worker bindings. Read for `POWERTOOLS_LOG_LEVEL` and `POWERTOOLS_SERVICE_NAME`. */
+  env?: object;
+  /**
+   * Execution context. `traceId` is read from
+   * `ctx.tracing.getActiveSpan().spanContext()` when present (see `TracingContext`).
+   * Typed as `object` because older `@cloudflare/workers-types` releases
+   * declare `tracing` without `getActiveSpan`.
+   */
+  ctx?: object;
+  /** Names a non-HTTP unit of work, such as a queue batch, cron run or Durable Object method. */
+  operation?: string;
+  /** Overrides the request ID taken from headers. */
+  requestId?: string;
+  /** Level floor. Overrides `env.POWERTOOLS_LOG_LEVEL`. Defaults to `"info"`. */
+  level?: LogLevelFloor | Uppercase<LogLevelFloor>;
+  /** Keys of `request.cf` to include under `cf`. None by default. */
+  cf?: readonly string[];
+  /** Fraction of non-error events to write, 0 to 1. Error events are always written. */
+  sampleRate?: number;
+  /** Runs on the final event just before it is written. See `@workers-powertools/logger/redact`. */
+  redact?: (event: Fields) => void;
+}
+
+/** A request-scoped wide-event logger. Create one per unit of work. */
+export interface Logger {
+  /** Deep-merges plain objects into the event. Arrays and other values replace. */
+  set(fields: Fields): void;
+  /** Recorded in `requestLogs` only when the floor is `debug`. Never sets the level or message. */
+  debug(message: string, fields?: Fields): void;
+  /** Records an info call. */
+  info(message: string, fields?: Fields): void;
+  /** Records a warning. Raises the event level to at least `warn`. */
+  warn(message: string, fields?: Fields): void;
+  /** Records an error. Raises the event level to `error`. */
+  error(message: string, details?: ErrorDetails): void;
+  /** Sets the matched route template, such as `/items/:id`. */
+  setRoute(route: string): void;
+  /** Merges `extra`, adds `durationMs` and writes the event. Later calls are no-ops. */
+  emit(extra?: Fields): void;
+  /** Whether `emit()` has run. */
+  readonly emitted: boolean;
 }

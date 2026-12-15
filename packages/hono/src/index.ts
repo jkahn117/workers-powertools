@@ -5,18 +5,17 @@
  *
  * @example
  * ```ts
- * import { Logger } from "@workers-powertools/logger";
- * import { injectLogger } from "@workers-powertools/hono";
+ * import { Hono } from "hono";
+ * import { injectLogger, type LoggerVariables } from "@workers-powertools/hono";
  *
- * const logger = new Logger({ serviceName: "my-worker" });
- * app.use(injectLogger(logger, { wideEvent: true }));
+ * const app = new Hono<{ Variables: LoggerVariables }>();
+ * app.use(injectLogger({ service: "checkout-api" }));
  * ```
  */
 
 export { injectLogger } from "./logger";
 export { injectMetrics } from "./metrics";
-export { injectTracer } from "./tracer";
 export { injectIdempotency } from "./idempotency";
 export type { InjectIdempotencyOptions } from "./idempotency";
-export type { InjectLoggerOptions, WideEventVariables } from "./logger";
+export type { InjectLoggerOptions, LoggerVariables } from "./logger";
 export type { InjectMetricsOptions } from "./metrics";

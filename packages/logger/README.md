@@ -1,23 +1,10 @@
 # @workers-powertools/logger
 
-Structured JSON logging for Cloudflare Workers with context enrichment, correlation IDs, log levels, debug sampling, log buffering, wide events, PII redaction, structured errors, and two-tier sampling.
+A request-scoped wide-event logger for Cloudflare Workers. You create one logger per unit of work, add fields and an outcome while the work runs, and call `emit()` once to write one JSON line.
 
-Part of [Workers Powertools](../../README.md) — a developer toolkit for observability and reliability best practices on Cloudflare Workers, inspired by [Powertools for AWS Lambda](https://docs.powertools.aws.dev/lambda/typescript/latest/).
+The logger keeps no module-scope state, so two requests running in the same isolate cannot see each other's fields, level or request ID. It has no runtime dependencies and the main entry is under 2 KB gzipped.
 
-## Features
-
-- **Structured JSON output** — every log entry is a JSON object with `level`, `message`, `timestamp`, `service`, and any custom keys
-- **Wide events** — `createEvent()` accumulates context throughout a request and emits a single information-dense log entry with `duration_ms`
-- **Workers context enrichment** — `addContext(request, ctx, env)` injects CF properties (`colo`, `country`, `asn`), correlation ID, and runtime env vars
-- **Correlation IDs** — extracted from `x-request-id`, `x-correlation-id`, or `cf-ray` headers; auto-generated if missing
-- **Scoping** — `withComponent()` for module-level sub-loggers, `child()` for per-invocation isolation in Durable Objects, `withRpcContext()` for `using`-based auto-cleanup
-- **Log levels** — `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `CRITICAL`, `SILENT`
-- **Debug sampling** — `debugSampleRate` promotes a percentage of requests to DEBUG level
-- **Log buffering** — buffer logs below the current level; flush them all on `ERROR`/`CRITICAL` (configurable `maxBufferSize`, default 1000)
-- **PII redaction** — auto-mask credit cards, emails, IPs, JWTs via `redact` config; builtin patterns available from `@workers-powertools/logger/redact`
-- **Structured errors** — pass `{ error, why, fix, link }` to `logger.error()` for actionable diagnostics in log entries
-- **Two-tier sampling** — `sampleRate` (0-1) drops non-error logs for a percentage of requests while always emitting errors/criticals
-- **Per-request reset** — `resetContext()` clears correlation IDs, CF properties, and temporary keys between requests for vanilla Workers
+Part of [Workers Powertools](../../README.md).
 
 ## Installation
 
@@ -25,252 +12,199 @@ Part of [Workers Powertools](../../README.md) — a developer toolkit for observ
 pnpm add @workers-powertools/logger
 ```
 
-## Quick Start
-
-### Basic usage — Workers fetch handler
+## Usage in a fetch handler
 
 ```typescript
-import { Logger } from "@workers-powertools/logger";
-
-const logger = new Logger({
-  serviceName: "payment-api",
-  logLevel: "INFO",
-  persistentKeys: { environment: "production" },
-});
+import { createLogger, type Logger } from "@workers-powertools/logger";
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    logger.addContext(request, ctx, env);
-
-    logger.info("Processing request", { path: new URL(request.url).pathname });
-
+    // One logger per request. Nothing is shared between requests.
+    const log = createLogger({ service: "checkout-api", request, env, ctx });
+    let response: Response | undefined;
     try {
-      const result = await handleRequest(request);
-      logger.info("Request succeeded");
-      return new Response(JSON.stringify(result));
+      response = await getOrder(request, log);
+      return response;
     } catch (error) {
-      logger.error("Request failed", error as Error);
-      return new Response("Internal Error", { status: 500 });
+      log.error("Order lookup failed", { error });
+      response = new Response("Internal Error", { status: 500 });
+      return response;
+    } finally {
+      log.emit({ status: response?.status });
     }
   },
 };
-```
 
-### Wide Events — one log per request
+async function getOrder(request: Request, log: Logger): Promise<Response> {
+  log.setRoute("/orders/:id");
+  log.set({ user: { id: 42, plan: "pro" } });
 
-```typescript
-const event = logger.createEvent("request handled");
+  const order = await loadOrder(request);
+  if (!order) {
+    // A business outcome: the response is 200, the event is "warn".
+    log.warn("Order not found");
+    return Response.json({ found: false });
+  }
 
-event.set({ user: { id: 42, plan: "pro" } });
-event.set({ cart: { items: 3, total: 9999 } });
-
-event.emit(); // single log entry with all fields + duration_ms
-```
-
-With Hono middleware (auto-create and auto-emit):
-
-```typescript
-import { injectLogger } from "@workers-powertools/hono";
-
-app.use(injectLogger(logger, { wideEvent: true }));
-
-app.get("/orders", (c) => {
-  const event = c.get("wideEvent");
-  event.set({ ordersFound: 42 });
-  return c.json(orders);
-  // event auto-emits with { status: 200, duration_ms: ... }
-});
-```
-
-### Scoping with `withComponent()` — module-level sub-loggers
-
-```typescript
-const repoLog = logger.withComponent("deckRepository");
-repoLog.info("deck persisted", { deckId });
-// { component: "deckRepository", message: "deck persisted", ... }
-```
-
-### Scoping with `child()` — per-invocation isolation (Durable Objects)
-
-```typescript
-async generateSlides(prompt: string, correlationId: string) {
-  const log = logger.child({
-    correlation_id: correlationId,
-    operation: "generateSlides",
-  });
-  log.info("generating slides", { prompt });
-  // Concurrent calls each get their own `log` — no bleed-through
+  log.set({ order: { id: order.id, total: order.total } });
+  return Response.json(order);
 }
 ```
 
-### Scoping with `withRpcContext()` — auto-cleanup via `using`
+A request for an unknown order writes one line like this:
+
+```json
+{"level":"warn","message":"Order not found","timestamp":"2026-12-15T15:50:54.745Z","service":"checkout-api","requestId":"8f2a1c3b9d4e5f60-ORD","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","method":"GET","path":"/orders/77","route":"/orders/:id","status":200,"durationMs":12,"user":{"id":42,"plan":"pro"}}
+```
+
+With Hono, use `injectLogger` from [`@workers-powertools/hono`](../hono), which creates the logger and emits it for you.
+
+## Options
 
 ```typescript
-async processItem(item: Item, correlationId: string) {
-  using _ctx = logger.withRpcContext({
-    correlationId,
-    agent: "ItemProcessor",
-    operation: "processItem",
-  });
-  logger.info("processing item", { itemId: item.id });
-  // Cleanup is guaranteed on scope exit, even on throw
+createLogger({
+  service: "checkout-api", // falls back to env.POWERTOOLS_SERVICE_NAME, then "service_undefined"
+  request, // supplies method, path and requestId
+  env, // read for POWERTOOLS_LOG_LEVEL and POWERTOOLS_SERVICE_NAME
+  ctx, // ExecutionContext; traceId is read from ctx.tracing
+  operation: "processBatch", // names a non-HTTP unit of work (queue, cron, Durable Object method)
+  requestId: "…", // overrides the header value
+  level: "info", // level floor; overrides env
+  cf: ["colo", "country"], // request.cf keys to include; none by default
+  sampleRate: 1, // 0 to 1
+  redact, // (event) => void, see Redaction
+});
+```
+
+Every option is optional. For a queue consumer or cron trigger, pass `operation` and `env` and leave out `request`:
+
+```typescript
+async queue(batch: MessageBatch, env: Env, ctx: ExecutionContext) {
+  const log = createLogger({ operation: "processBatch", env, ctx });
+  log.set({ batch: { size: batch.messages.length } });
+  // ...
+  log.emit();
 }
 ```
 
-### With Hono
+## Methods
 
-Use the `injectLogger` middleware from `@workers-powertools/hono`:
+| Method                     | What it does                                                                                     |
+| -------------------------- | ------------------------------------------------------------------------------------------------ |
+| `set(fields)`              | Deep-merges plain objects into the event. Arrays and other values replace the previous value.    |
+| `debug(message, fields?)`  | Recorded only when the floor is `debug`. Never sets the level or message.                         |
+| `info(message, fields?)`   | Records an info call.                                                                            |
+| `warn(message, fields?)`   | Records a warning. The event level becomes at least `warn`.                                       |
+| `error(message, details?)` | Records an error. The event level becomes `error`.                                               |
+| `setRoute(route)`          | Sets the route template, such as `/items/:id`.                                                   |
+| `emit(extra?)`             | Merges `extra`, adds `durationMs` and writes the line. Later calls are ignored.                    |
+| `emitted`                  | `true` once `emit()` has run.                                                                    |
+
+The level methods write nothing. The `fields` they take are merged into the event like `set()`. When the event is written:
+
+- `level` is the most severe level recorded by `info`, `warn` or `error`, or `info` when there were none.
+- `message` is the most recent message recorded at that level. Without one it is `"<METHOD> <route or path>"`, then the `operation`, then `"event"`.
+- `requestLogs` lists every recorded call in order, as `{ level, message, timestamp }`. It is left out when there was at most one call.
+
+After `emit()`, any further call to `set`, a level method, `setRoute` or `emit` is ignored, and the first one prints a `console.warn`. If you emit when you return a streaming `Response`, the line is written before the body has streamed: `durationMs` leaves out the streaming time, and log calls made while streaming are ignored.
+
+## Errors with why and fix
+
+`error()` accepts the thrown value plus optional `why`, `fix` and `link` strings. They are written under one `error` object. Other keys in `details` are merged into the event.
 
 ```typescript
-import { injectLogger } from "@workers-powertools/hono";
-
-app.use(injectLogger(logger));
-```
-
-The middleware calls `addContext()` before the handler and `clearTemporaryKeys()` after.
-
-### PII Redaction
-
-```typescript
-import { BUILTIN_REDACT_PATTERNS } from "@workers-powertools/logger/redact";
-
-const logger = new Logger({
-  redact: {
-    enabled: true,
-    patterns: Object.values(BUILTIN_REDACT_PATTERNS),
-  },
+log.error("Payment failed", {
+  error: err,
+  why: "The card issuer declined the charge",
+  fix: "Ask the customer for another payment method",
+  link: "https://runbooks.example.com/payments/declined",
+  orderId: "o-123",
 });
-
-logger.info("charge processed", { email: "user@example.com", card: "4111-1111-1111-1111" });
-// { message: "charge processed", email: "[REDACTED_EMAIL]", card: "[REDACTED_CARD]" }
 ```
 
-### Structured Errors
+The event then has these fields, among the others:
+
+```json
+{"level":"error","message":"Payment failed","error":{"name":"Error","message":"Card declined","stack":"Error: Card declined\n    at …","why":"The card issuer declined the charge","fix":"Ask the customer for another payment method","link":"https://runbooks.example.com/payments/declined"},"orderId":"o-123"}
+```
+
+A value that is not an `Error` is written as `{ name: "Error", message: String(value) }`.
+
+## Output fields
+
+The logger writes these fields first, in this order, and leaves out any that are undefined: `level`, `message`, `timestamp`, `service`, `requestId`, `traceId`, `operation`, `method`, `path`, `route`, `status`, `durationMs`, `cf`, `error`, `requestLogs`. Your own fields follow.
+
+- `timestamp` is the time `createLogger` ran, and `durationMs` is the time from then to `emit()`.
+- `requestId` comes from the `x-request-id` header, then `cf-ray`, then `crypto.randomUUID()`.
+- `traceId` comes from `ctx.tracing.getActiveSpan().spanContext().traceId`. If any part of that is missing or throws, or the ID is all zeros (an untraced request), the field is left out. See [custom spans](https://developers.cloudflare.com/workers/observability/traces/custom-spans/).
+- `cf` holds only the `request.cf` keys you list in the `cf` option.
+- `set()` and `emit()` can set `service`, `requestId`, `route`, `status` and the other context fields. The logger always computes `level`, `message`, `timestamp`, `durationMs` and `requestLogs`.
+- `set()` copies plain objects, so changing them afterwards does not change the event. Arrays and other values are kept by reference. A plain object that contains itself is written with `"[Circular]"` at the repeat.
+
+Logging never throws, so it cannot change the outcome of a request. If the event cannot be written as JSON (a `BigInt`, a class instance that references itself, a throwing `toJSON`), or merging `emit(extra)` or the `redact` function throws, the logger still writes one line. It holds the reserved fields that are strings, numbers or booleans, plus `logError`, which names the step that failed:
+
+```json
+{"level":"info","message":"GET /orders/:id","timestamp":"2026-12-15T15:50:54.745Z","service":"checkout-api","requestId":"8f2a1c3b9d4e5f60-ORD","method":"GET","path":"/orders/77","route":"/orders/:id","status":200,"durationMs":12,"logError":"serialise failed: Do not know how to serialize a BigInt"}
+```
+
+With a `redact` function, that line goes through `redact` too. If `redact` fails on it again, `message`, `path` and `route` are left out so no unredacted text is written.
+
+Lines go to `console.log`, `console.warn` or `console.error` according to the level, so Workers Logs indexes every field.
+
+## Level floor
+
+The floor is `debug`, `info`, `warn`, `error` or `silent`, matched case-insensitively. The logger reads the `level` option first, then `env.POWERTOOLS_LOG_LEVEL`, then uses `info`. An event whose final level is below the floor is not written. `silent` writes nothing, errors included.
+
+```jsonc
+// wrangler.jsonc
+{
+  "vars": { "POWERTOOLS_LOG_LEVEL": "warn" },
+}
+```
+
+With that setting, only requests that recorded a `warn` or `error` produce a line.
+
+## Sampling
+
+With `sampleRate` below 1, the logger decides at `emit()` whether to write the event. Events at level `error` are always written, so an error recorded late in a request is never dropped.
 
 ```typescript
-logger.error("Payment failed", {
-  error: new Error("Card declined"),
-  why: "Insufficient funds on the payment method",
-  fix: "Retry with a different payment method or contact the issuing bank",
-  link: "https://docs.example.com/payments/troubleshooting#declined",
-});
-// { error_name: "Error", error_message: "Card declined", why: "...", fix: "...", link: "..." }
+const log = createLogger({ request, env, sampleRate: 0.1 }); // keep 10% of non-error events
 ```
 
-### Two-Tier Sampling
+## Redaction
+
+Redaction is a separate entry point, so its patterns are only bundled when you import it. `createRedactor()` returns a function for the `redact` option. It runs on the final event just before it is written and replaces matches in every string at any depth. It leaves `timestamp`, `requestId` and `traceId` alone so correlation keeps working, and it copies values instead of changing objects you passed in.
 
 ```typescript
-const logger = new Logger({
-  sampleRate: 0.1, // emit non-error logs for only 10% of requests
-});
-// Errors and criticals always emit regardless of sampleRate
+import { createLogger } from "@workers-powertools/logger";
+import { BUILTIN_REDACT_PATTERNS, createRedactor } from "@workers-powertools/logger/redact";
+
+const log = createLogger({ request, env, redact: createRedactor() });
+log.set({ user: { email: "jane@example.com" } });
+// "user":{"email":"[REDACTED_EMAIL]"}
+
+// Or pick patterns, including your own:
+const redact = createRedactor([
+  BUILTIN_REDACT_PATTERNS.email,
+  { regex: /acct_[A-Za-z0-9]+/g, replacement: "[REDACTED_ACCOUNT]" },
+]);
 ```
 
-### Vanilla Worker — resetContext
+The built-in patterns are `card`, `email`, `ipv4` and `jwt`.
 
-```typescript
-const logger = new Logger();
+## Migrating from 0.x
 
-export default {
-  async fetch(request, env, ctx) {
-    logger.resetContext(); // prevent state leaking between requests
-    logger.addContext(request, ctx, env);
-    // ...
-  },
-};
-```
+1.0 replaces the `Logger` class with `createLogger()`. Create the logger inside the handler for each request instead of at module scope.
 
-## Migration Guide: Scattered Logs → Wide Events
-
-If you have an existing app using scattered `logger.info()` calls throughout your handler, migrating to wide events is straightforward.
-
-### Before (scattered logs)
-
-```typescript
-export default {
-  async fetch(request, env, ctx) {
-    logger.addContext(request, ctx, env);
-    logger.info("Request received", { path: url.pathname });
-    // ... processing ...
-    logger.info("User found", { userId: 42 });
-    // ... more processing ...
-    logger.info("Order created", { orderId: "abc123" });
-    return Response.json(order);
-  },
-};
-// Produces 3+ log entries per request — noisy, hard to correlate
-```
-
-### After (wide event)
-
-```typescript
-export default {
-  async fetch(request, env, ctx) {
-    logger.resetContext();
-    logger.addContext(request, ctx, env);
-    const event = logger.createEvent("request handled");
-    event.set({ path: new URL(request.url).pathname });
-
-    const user = await getUser(request);
-    event.set({ userId: user.id });
-
-    const order = await createOrder(user);
-    event.set({ orderId: order.id, status: 200 });
-
-    event.emit(); // one entry with everything + duration_ms
-    return Response.json(order);
-  },
-};
-```
-
-### With Hono (auto-emit)
-
-```typescript
-// Before:
-app.use(injectLogger(logger));
-app.use(injectTracer(tracer)); // deprecated — remove
-
-// After:
-app.use(injectLogger(logger, { wideEvent: true }));
-// No tracer needed — wide event replaces scattered logs + spans
-```
-
-### With TanStack Start / Astro
-
-```typescript
-// Before:
-const middleware = injectObservability({ logger, tracer, metrics });
-
-// After:
-const middleware = injectObservability({ logger, metrics, wideEvent: true });
-// tracer is now optional
-```
-
-### Tips
-
-- Keep `logger.error()` calls for unexpected failures — they trigger buffer flush
-- Use `event.set()` for happy-path context accumulation
-- Wide events are most useful for request handlers; keep `logger.info()` for background jobs or Durable Object lifecycle logging
-- You can use both patterns together — wide events for per-request summaries, traditional logs for within-request debugging
-
-## API
-
-| Method                            | Description                                                          |
-| --------------------------------- | -------------------------------------------------------------------- |
-| `addContext(request, ctx?, env?)` | Enrich logger with CF properties, correlation ID, and env var config |
-| `createEvent(message, level?)`    | Create a wide event that accumulates context via `set()` and emits once via `emit()` |
-| `getCorrelationId()`              | Get the correlation ID extracted or generated by `addContext()`       |
-| `withComponent(name)`             | Create a sub-logger with a `component` field                         |
-| `child(extraKeys)`                | Create an isolated child logger (safe for concurrent DO RPC)         |
-| `withRpcContext(context)`         | Set RPC context with `using`-based auto-cleanup                      |
-| `appendPersistentKeys(keys)`      | Add keys to every log entry permanently                              |
-| `appendTemporaryKeys(keys)`       | Add keys until `clearTemporaryKeys()` is called                      |
-| `clearTemporaryKeys()`            | Clear temporary keys                                                 |
-| `trace(message, extra?)`          | Log at TRACE level                                                   |
-| `debug(message, extra?)`          | Log at DEBUG level                                                   |
-| `info(message, extra?)`           | Log at INFO level                                                    |
-| `warn(message, extra?)`           | Log at WARN level                                                    |
-| `error(message, errorOrExtra?)`   | Log at ERROR level; accepts `Error`, `StructuredErrorInfo`, or plain object |
-| `critical(message, extra?)`       | Log at CRITICAL level                                                |
-| `resetContext()`                  | Reset per-request state (correlation ID, CF props, temp keys, buffer) |
-| `getCorrelationId()`              | Get the correlation ID extracted or generated by `addContext()`       |
+| 0.x                                                                  | 1.0                                                     |
+| -------------------------------------------------------------------- | ------------------------------------------------------- |
+| `new Logger({ serviceName })` at module scope                        | `createLogger({ service, request, env, ctx })` per request |
+| `logger.addContext(request, ctx, env)`, `resetContext()`             | Pass `request`, `env` and `ctx` to `createLogger`        |
+| `logger.createEvent()`, `event.set()`, `event.emit()`                | `log.set()`, `log.emit()`                               |
+| `logger.info()` writes a line immediately                            | `log.info()` records a call; `emit()` writes one line    |
+| `persistentKeys`, `appendPersistentKeys`, `appendTemporaryKeys`      | `log.set()`                                             |
+| `child()`, `withComponent()`, `withRpcContext()`                     | Create a logger per call with `operation`                |
+| `correlation_id`, `duration_ms`, `error_name`, `error_message`       | `requestId`, `durationMs`, `error.name`, `error.message` |
+| Levels `TRACE`, `CRITICAL`; log buffering; `debugSampleRate`          | Removed                                                 |
+| `redact: { enabled, patterns }`                                      | `redact: createRedactor(patterns)`                      |

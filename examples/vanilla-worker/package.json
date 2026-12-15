@@ -13,7 +13,6 @@
   "dependencies": {
     "@workers-powertools/logger": "workspace:*",
     "@workers-powertools/metrics": "workspace:*",
-    "@workers-powertools/tracer": "workspace:*",
     "@workers-powertools/idempotency": "workspace:*"
   },
   "devDependencies": {

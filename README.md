@@ -8,263 +8,67 @@ A developer toolkit for observability and reliability best practices for Cloudfl
 
 | Package                                                     | Description                                                                                                             | npm                                     |
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| [`@workers-powertools/logger`](./packages/logger)           | Structured JSON logging with Workers context enrichment, correlation IDs, log levels, debug sampling, and log buffering | `npm i @workers-powertools/logger`      |
+| [`@workers-powertools/logger`](./packages/logger)           | Request-scoped wide-event logger: one JSON line per request with route, status, duration and the handler's outcome | `npm i @workers-powertools/logger`      |
 | [`@workers-powertools/metrics`](./packages/metrics)         | Named business metrics via Cloudflare Pipelines with per-call dimensions, correlation IDs, and non-blocking flush       | `npm i @workers-powertools/metrics`     |
-| [`@workers-powertools/tracer`](./packages/tracer)           | ~~Request correlation and trace enrichment~~ **(deprecated)** — use wide events + `captureFetch` instead              | `npm i @workers-powertools/tracer`      |
 | [`@workers-powertools/idempotency`](./packages/idempotency) | Exactly-once execution with pluggable persistence (KV, D1) for webhooks, queue consumers, and payment flows             | `npm i @workers-powertools/idempotency` |
-| [`@workers-powertools/commons`](./packages/commons)         | Shared types, utilities, and base classes used by all packages                                                          | `npm i @workers-powertools/commons`     |
+| [`@workers-powertools/commons`](./packages/commons)         | Shared types and helpers used by the metrics package                                                                    | `npm i @workers-powertools/commons`     |
 
 ### Framework Adapters
 
 | Package                                                           | Description                                                                                          | npm                                        |
 | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| [`@workers-powertools/hono`](./packages/hono)                     | Hono middleware for logger, metrics, tracer, and idempotency — one package for all Hono integrations | `npm i @workers-powertools/hono`           |
-| [`@workers-powertools/tanstack-start`](./packages/tanstack-start) | TanStack Start request and server function middleware for logger, metrics, and tracer                | `npm i @workers-powertools/tanstack-start` |
-| [`@workers-powertools/astro`](./packages/astro)                   | Astro middleware for logger, metrics, and tracer on Cloudflare Workers                               | `npm i @workers-powertools/astro`          |
+| [`@workers-powertools/hono`](./packages/hono)                     | Hono middleware for logger, metrics, and idempotency — one package for all Hono integrations | `npm i @workers-powertools/hono`           |
+
+## Removed packages
+
+These packages are no longer part of Workers Powertools.
+
+- `@workers-powertools/tracer`: use native Workers custom spans. Call `tracing.enterSpan()` from `cloudflare:workers`. See [custom spans](https://developers.cloudflare.com/workers/observability/traces/custom-spans/).
+- `@workers-powertools/agents`: use the Agents SDK's built-in observability. See [diagnostics channels](https://developers.cloudflare.com/agents/runtime/observability/diagnostics-channels/).
+- `@workers-powertools/astro` and `@workers-powertools/tanstack-start`: there is no replacement in this repository.
 
 ## Quick Start
 
 ### Logger
 
-#### Basic usage — Workers fetch handler
+Create one logger per request. Level methods record calls; `emit()` writes one JSON line for the whole request. See the [logger README](./packages/logger) for every option.
 
 ```typescript
-import { Logger } from "@workers-powertools/logger";
-
-const logger = new Logger({
-  serviceName: "payment-api",
-  logLevel: "INFO",
-  persistentKeys: { environment: "production" },
-});
+import { createLogger } from "@workers-powertools/logger";
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    logger.addContext(request, ctx); // enriches with CF properties + correlation ID
-
-    logger.info("Processing request", { path: new URL(request.url).pathname });
-
+    const log = createLogger({ service: "checkout-api", request, env, ctx });
+    let response: Response | undefined;
     try {
-      const result = await handleRequest(request);
-      logger.info("Request succeeded");
-      return new Response(JSON.stringify(result));
+      log.setRoute("/checkout");
+      log.set({ user: { id: 42, plan: "pro" }, cart: { items: 3, total: 9999 } });
+      const result = await processCheckout(request);
+      log.set({ payment: { method: "card", status: result.status } });
+      response = Response.json(result);
+      return response;
     } catch (error) {
-      logger.error("Request failed", error as Error);
-      return new Response("Internal Error", { status: 500 });
+      log.error("Checkout failed", {
+        error,
+        why: "The payment provider timed out",
+        fix: "Retry; check the provider status page if it keeps failing",
+      });
+      response = new Response("Internal Error", { status: 500 });
+      return response;
+    } finally {
+      log.emit({ status: response?.status });
     }
   },
 };
 ```
 
-Output:
+Output for a successful request:
 
 ```json
-{
-  "level": "INFO",
-  "message": "Processing request",
-  "timestamp": "2026-04-08T12:00:00.000Z",
-  "service": "payment-api",
-  "environment": "production",
-  "correlation_id": "abc-123-def",
-  "colo": "SJC",
-  "country": "US",
-  "path": "/orders"
-}
+{"level":"info","message":"POST /checkout","timestamp":"2026-12-15T12:00:00.000Z","service":"checkout-api","requestId":"8f2a1c3b9d4e5f60-ORD","method":"POST","path":"/checkout","route":"/checkout","status":200,"durationMs":42,"user":{"id":42,"plan":"pro"},"cart":{"items":3,"total":9999},"payment":{"method":"card","status":"success"}}
 ```
 
-#### Wide Events — one log per request
-
-Instead of scattering `logger.info()` calls throughout a handler, accumulate context on a single wide event and emit once. This produces one information-dense log entry per request — easier to query, less noise.
-
-```typescript
-import { Logger } from "@workers-powertools/logger";
-
-const logger = new Logger({ serviceName: "checkout-api" });
-
-export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    logger.addContext(request, ctx);
-
-    const event = logger.createEvent("request handled");
-
-    event.set({ user: { id: 42, plan: "pro" } });
-    event.set({ cart: { items: 3, total: 9999 } });
-
-    const result = await processCheckout(request);
-    event.set({ payment: { method: "card", status: result.status } });
-
-    event.emit(); // single log entry with all fields + duration_ms
-    return Response.json(result);
-  },
-};
-```
-
-Output:
-
-```json
-{
-  "level": "INFO",
-  "message": "request handled",
-  "timestamp": "2026-04-08T12:00:00.000Z",
-  "service": "checkout-api",
-  "correlation_id": "abc-123-def",
-  "colo": "SJC",
-  "country": "US",
-  "user": { "id": 42, "plan": "pro" },
-  "cart": { "items": 3, "total": 9999 },
-  "payment": { "method": "card", "status": "success" },
-  "duration_ms": 42
-}
-```
-
-Wide events pair naturally with the framework middleware — see the [Hono section](#with-hono) for auto-create and auto-emit via `wideEvent: true`.
-
-#### Correlation ID propagation on outbound fetch
-
-Use `captureFetch` from `@workers-powertools/commons` to propagate correlation IDs on outbound requests:
-
-```typescript
-import { captureFetch, extractCorrelationId } from "@workers-powertools/commons";
-
-const correlationId = extractCorrelationId(request);
-
-const response = await captureFetch("https://api.example.com/notify", {
-  correlationId,
-  init: { method: "POST", body: JSON.stringify({ orderId: "123" }) },
-});
-```
-
-#### Scoping with `withComponent()` — module-level sub-loggers
-
-Use `withComponent()` to create a named sub-logger for a module, class, or layer. Call it **once at module scope** — the child shares the parent's request context (correlation ID, CF properties) so `addContext()` on the parent is immediately reflected in all children.
-
-```typescript
-// deckRepository.ts
-import { logger } from "./logger"; // shared module-level logger
-
-const repoLog = logger.withComponent("deckRepository");
-// Nesting composes automatically with " > " separator, max depth 5:
-const queryLog = repoLog.withComponent("query");
-
-export async function getDeck(id: string) {
-  repoLog.info("fetching deck", { deckId: id });
-  // { component: "deckRepository", message: "fetching deck", ... }
-
-  queryLog.info("executing SQL");
-  // { component: "deckRepository > query", message: "executing SQL", ... }
-}
-```
-
-#### Scoping with `child()` — per-invocation isolation
-
-Use `child()` when you need **isolated context per call** — particularly inside Durable Object RPC methods, where a single logger instance handles concurrent calls. Unlike `appendTemporaryKeys()`, `child()` returns a new Logger with its own independent key store and state, so concurrent calls cannot clobber each other's context.
-
-```typescript
-import { DurableObject } from "cloudflare:workers";
-import { Logger } from "@workers-powertools/logger";
-
-const logger = new Logger({ serviceName: "slide-builder" });
-// Module-level component scoping (shared, safe):
-const doLog = logger.withComponent("SlideBuilder");
-
-export class SlideBuilder extends DurableObject {
-  async generateSlides(prompt: string, correlationId: string) {
-    // Per-invocation child — isolated, no shared mutation:
-    const log = doLog.child({
-      correlation_id: correlationId,
-      operation: "generateSlides",
-    });
-
-    log.info("generating slides", { prompt });
-    // { component: "SlideBuilder", correlation_id: "req-123",
-    //   operation: "generateSlides", message: "generating slides" }
-
-    // Concurrent calls each get their own `log` — no bleed-through
-  }
-
-  async onAlarm() {
-    const log = doLog.child({ operation: "onAlarm" });
-    log.info("alarm fired");
-  }
-}
-```
-
-> **Why not `appendTemporaryKeys()`?** In a Durable Object, multiple RPC calls can execute concurrently on the same instance. `appendTemporaryKeys` mutates the shared logger, so Call A's keys bleed into Call B's log entries and `clearTemporaryKeys()` in one call's `finally` block silently wipes the other's context. `child()` avoids this entirely — each call gets its own logger with no shared mutable state.
-
-#### Scoping with `withRpcContext()` — explicit RPC context with auto-cleanup
-
-Use `withRpcContext()` when you need to set context on the **shared logger** for the duration of an RPC call and want guaranteed cleanup via the `using` keyword (TC39 explicit resource management). Best for WorkerEntrypoints and plain DOs where you accept the single-call-at-a-time constraint.
-
-```typescript
-import { WorkerEntrypoint } from "cloudflare:workers";
-import { Logger } from "@workers-powertools/logger";
-
-const logger = new Logger({ serviceName: "item-processor" });
-
-export class ItemProcessor extends WorkerEntrypoint {
-  async processItem(item: Item, correlationId: string) {
-    using _ctx = logger.withRpcContext({
-      correlationId,
-      agent: "ItemProcessor",
-      operation: "processItem",
-    });
-    // Cleanup is guaranteed on scope exit, even on throw
-    logger.info("processing item", { itemId: item.id });
-  }
-}
-```
-
-#### Scoping with `injectAgentContext()` — Agents SDK integration
-
-Use `injectAgentContext()` from `@workers-powertools/agents` inside Agents SDK methods. It calls `getCurrentAgent()` internally to resolve agent name and connection ID automatically — no need to thread `this` or pass extra parameters.
-
-```typescript
-import { Agent } from "agents";
-import { Logger } from "@workers-powertools/logger";
-import { Tracer } from "@workers-powertools/tracer";
-import { injectAgentContext } from "@workers-powertools/agents";
-
-const logger = new Logger({ serviceName: "slide-builder" });
-const tracer = new Tracer({ serviceName: "slide-builder" });
-const agentLog = logger.withComponent("SlideBuilder");
-
-export class SlideBuilder extends Agent<Env> {
-  async generateSlides(prompt: string, correlationId?: string) {
-    // agent name, connection ID resolved automatically from getCurrentAgent()
-    const log = agentLog.child(
-      injectAgentContext({
-        logger: agentLog,
-        tracer,
-        operation: "generateSlides",
-        correlationId,
-      }).correlationId
-        ? { correlation_id: correlationId! }
-        : {},
-    );
-    // Or more simply, use injectAgentContext directly:
-    using _ctx = injectAgentContext({
-      logger: agentLog,
-      tracer,
-      operation: "generateSlides",
-      correlationId,
-    });
-
-    agentLog.info("generating slides", { prompt });
-    // { component: "SlideBuilder", agent: "slide-builder-instance",
-    //   operation: "generateSlides", connection_id: "conn_abc",
-    //   correlation_id: "req-123", ... }
-  }
-}
-```
-
-#### Summary: which scoping method to use
-
-| Scenario                                    | Method                      | Why                                                                              |
-| ------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------- |
-| Module/class sub-logger, created once       | `withComponent()`           | Shares parent request context; component path composed automatically             |
-| Concurrent DO RPC calls                     | `child()`                   | Fully isolated state — concurrent calls can't clobber each other                 |
-| Single-threaded RPC with guaranteed cleanup | `withRpcContext()`          | Works with `using` for automatic cleanup; sets context on shared logger          |
-| Agents SDK methods                          | `injectAgentContext()`      | Resolves agent name + connection ID automatically via `getCurrentAgent()`        |
-| Hono route handlers                         | `injectLogger()` middleware | Context injected automatically; `clearTemporaryKeys()` called after each request |
+`POWERTOOLS_LOG_LEVEL` in `env` sets the level floor, and `POWERTOOLS_SERVICE_NAME` sets `service` when the option is not passed. With Hono, `injectLogger` creates and emits the logger for you; see [With Hono](#with-hono).
 
 ### Metrics
 
@@ -371,41 +175,6 @@ export class SlideBuilder extends DurableObject {
 > | DO RPC without ctx | Buffered | `metrics.flushSync()` |
 > | DO alarm / queue consumer | Auto-flush | `autoFlush: true`, no flush call needed |
 
-### Tracer (deprecated)
-
-> **⚠️ Deprecated.** Cloudflare Workers does not expose an API for injecting custom spans into the built-in tracing system. The spans emitted by this package are structured log entries, not real trace spans. Use **wide events** (`Logger.createEvent()`) for request instrumentation and **`captureFetch()`** from `@workers-powertools/commons` for correlation ID propagation on outbound requests.
-
-The package will continue to work for existing users but will not receive new features. See the migration examples above in the [Wide Events](#wide-events--one-log-per-request) and [Correlation ID propagation](#correlation-id-propagation-on-outbound-fetch) sections.
-
-<details>
-<summary>Legacy usage (click to expand)</summary>
-
-```typescript
-import { Tracer } from "@workers-powertools/tracer";
-
-const tracer = new Tracer({ serviceName: "payment-api" });
-
-export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    tracer.addContext(request, ctx);
-
-    const result = await tracer.captureAsync("processPayment", async (span) => {
-      span.annotations["paymentMethod"] = "credit_card";
-      return await chargeCustomer(request);
-    });
-
-    await tracer.captureFetch("https://notifications.example.com/send", {
-      method: "POST",
-      body: JSON.stringify({ orderId: result.id }),
-    });
-
-    return new Response(JSON.stringify(result));
-  },
-};
-```
-
-</details>
-
 ### Idempotency
 
 ```typescript
@@ -451,20 +220,18 @@ export default {
 
 ```typescript
 import { Hono } from "hono";
-import { Logger } from "@workers-powertools/logger";
-import type { WideEvent } from "@workers-powertools/logger";
-import { Metrics, MetricUnit, PipelinesBackend } from "@workers-powertools/metrics";
-import type { PipelineBinding } from "@workers-powertools/metrics";
+import { Metrics } from "@workers-powertools/metrics";
+import { PipelinesBackend } from "@workers-powertools/metrics/pipelines";
+import type { PipelineBinding } from "@workers-powertools/metrics/pipelines";
 import {
   injectLogger,
   injectMetrics,
   injectIdempotency,
+  type LoggerVariables,
 } from "@workers-powertools/hono";
-import type { WideEventVariables } from "@workers-powertools/hono";
 import { IdempotencyConfig } from "@workers-powertools/idempotency";
 import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
-const logger = new Logger({ serviceName: "my-api" });
 const metrics = new Metrics({ namespace: "my-api", serviceName: "my-api" });
 
 // Lazily initialised on first request (env bindings unavailable at module scope).
@@ -474,12 +241,11 @@ const idempotencyConfig = new IdempotencyConfig({
   expiresAfterSeconds: 3600,
 });
 
-const app = new Hono<{ Bindings: Env; Variables: WideEventVariables }>();
+const app = new Hono<{ Bindings: Env; Variables: LoggerVariables }>();
 
-// Global middleware — applied to every route.
-// wideEvent: true creates a request-scoped event, accessible via c.get("wideEvent"),
-// and auto-emits it after the handler completes.
-app.use(injectLogger(logger, { wideEvent: true }));
+// One logger per request as c.var.log, emitted once after the handler with
+// route, status and durationMs. POWERTOOLS_LOG_LEVEL in env sets the floor.
+app.use(injectLogger({ service: "my-api" }));
 app.use(
   injectMetrics(metrics, {
     backendFactory: (env) =>
@@ -488,9 +254,19 @@ app.use(
 );
 
 app.get("/hello", (c) => {
-  const event = c.get("wideEvent");
-  event.set({ greeting: "hello" });
+  c.var.log.set({ greeting: "hello" });
   return c.json({ message: "hello" });
+});
+
+// The handler decides the outcome. A 200 response can still be a warning.
+app.post("/items/:id/archive", async (c) => {
+  const id = c.req.param("id");
+  c.var.log.set({ item: { id } });
+  if (!(await findItem(id))) {
+    c.var.log.warn("Item not archived: not found");
+    return c.json({ archived: false });
+  }
+  return c.json({ archived: true });
 });
 
 // Idempotency is applied per-route, not globally, since only
@@ -504,8 +280,7 @@ app.post(
   },
   async (c) => {
     const body = await c.req.json<{ orderId: string }>();
-    const event = c.get("wideEvent");
-    event.set({ orderId: body.orderId });
+    c.var.log.set({ order: { id: body.orderId } });
     // Handler only runs once per unique Idempotency-Key header value.
     return c.json({ orderId: body.orderId, status: "created" }, 201);
   },
@@ -516,7 +291,7 @@ export default app;
 
 ## Testing the API
 
-The examples expose a simple Items API. Once deployed, use these curl commands to exercise each endpoint and observe the correlated log and trace output in the Cloudflare Observability dashboard.
+The examples expose a simple Items API. Once deployed, use these curl commands to exercise each endpoint and observe the log output in the Cloudflare Observability dashboard.
 
 ```bash
 # List all items (empty on first deploy)
@@ -553,23 +328,32 @@ curl -X POST https://YOUR_WORKER.workers.dev/items \
   -H "Content-Type: application/json" \
   -d '{"name": "Deck B"}' && \
 curl https://YOUR_WORKER.workers.dev/items
+
+# hono-worker only: archive a missing item. HTTP 200, but the event is a warning.
+curl -X POST https://YOUR_WORKER.workers.dev/items/does-not-exist/archive
+
+# hono-worker only: a handler that throws. HTTP 500 and an error event.
+curl https://YOUR_WORKER.workers.dev/boom
 ```
 
 **What to watch for in the Observability dashboard:**
 
-- Each request produces a correlated set of log entries linked by `correlation_id` — the application log, the service-method span (`ItemService.create`), and the route span (`POST /items`)
-- The idempotency replay (same `Idempotency-Key`) short-circuits at the KV layer — you will see no `ItemService.create` span on the second call, only the route span, confirming the handler did not re-execute
-- The 404 response produces a `WARN` level log entry (`"message":"Item not found"`) alongside the trace span, making it easy to query for `level = "WARN"` to find all missing-item lookups
+- Each request writes one log line. It carries the `requestId`, the route template (`"route":"/items/:id"`), the `status`, `durationMs` and whatever the handler added with `log.set()`.
+- The idempotency replay (same `Idempotency-Key`) returns the stored response without running the handler again. Its line has no `item` field and no `"Item created"` message, because the handler did not run.
+- The 404 lookup writes a line with `"level":"warn"` and `"message":"Item not found"`. Query `level = "warn"` to find every missing-item lookup.
+- In the hono-worker, `POST /items/does-not-exist/archive` returns 200 but writes `"level":"warn"`, because the handler recorded a warning. `GET /boom` writes `"level":"error"` with an `error` object holding the name, message and stack.
 
-## Querying Your Data
+## Querying your data
 
-Workers Powertools emits structured, correlated JSON to Workers Logs. Every request produces three types of entries that share the same `correlation_id`:
+Workers Powertools writes one structured JSON line per request to Workers Logs. These lines come from the hono-worker example under `wrangler dev` (stack trimmed):
 
+```json
+{"level":"info","message":"GET /items","timestamp":"2026-12-15T15:50:54.729Z","service":"hono-worker","requestId":"demo-success","method":"GET","path":"/items","route":"/items","status":200,"durationMs":0,"items":{"count":0}}
+{"level":"warn","message":"Item not archived: not found","timestamp":"2026-12-15T15:50:54.745Z","service":"hono-worker","requestId":"demo-warn","method":"POST","path":"/items/does-not-exist/archive","route":"/items/:id/archive","status":200,"durationMs":0,"item":{"id":"does-not-exist"}}
+{"level":"error","message":"Simulated failure","timestamp":"2026-12-15T15:50:54.762Z","service":"hono-worker","requestId":"demo-error","method":"GET","path":"/boom","route":"/boom","status":500,"durationMs":1,"error":{"name":"Error","message":"Simulated failure","stack":"Error: Simulated failure\n    at …"}}
 ```
-{"level":"INFO","message":"Listed items","service":"hono-worker","correlation_id":"9ec52cc3","colo":"ORD","count":0,...}
-{"type":"trace_span","span_name":"ItemService.list","correlation_id":"9ec52cc3","duration_ms":1,"success":true,...}
-{"type":"trace_span","span_name":"GET /items","correlation_id":"9ec52cc3","duration_ms":2,"success":true,...}
-```
+
+When the runtime exposes `ctx.tracing`, each line also has a `traceId` that matches the invocation's trace. Timing inside a request belongs in native [custom spans](https://developers.cloudflare.com/workers/observability/traces/custom-spans/), not in extra log lines.
 
 There are three tiers of tooling to make use of this data, in increasing order of setup effort.
 
@@ -602,11 +386,11 @@ Or the account-wide view across all Workers: `Workers & Pages → Observability`
 
 #### Views
 
-**Invocations** — groups all log entries from a single request together. Click any invocation to see the complete timeline: application log + service-method span + route span, all correlated by `correlation_id`. This is the primary debugging view.
+**Invocations** groups the log output of one request. With one wide event per request, an invocation holds that request's line plus any runtime output, such as uncaught exceptions.
 
-**Events** — chronological stream of individual log entries across all invocations. Good for spotting patterns across requests.
+**Events** is a chronological stream of individual log lines across all invocations. Use it to spot patterns across requests.
 
-**Traces** — (requires `observability.traces.enabled: true`) waterfall view of the auto-instrumented spans: handler invocation, outbound fetch calls, KV/R2/DO binding operations. Your custom `captureAsync` / `@tracer.captureMethod()` spans appear inline.
+**Traces** (requires `observability.traces.enabled: true`) is a waterfall of the runtime's automatic spans (handler invocation, outbound fetch calls, KV/R2/DO binding operations) and any custom spans you create.
 
 #### Query Language
 
@@ -616,42 +400,33 @@ The search bar accepts free text (searches all fields) or structured queries wit
 
 ```
 # Find all errors
-level = "ERROR"
+level = "error"
 
-# Trace a specific request end-to-end
-correlation_id = "9ec52cc3dd4fcc1a"
+# Find one request
+requestId = "demo-error"
 
-# Find slow service-method spans
-type = "trace_span" AND duration_ms > 200
+# Slow requests on one route
+route = "/items/:id" AND durationMs > 200
 
-# Errors from a specific country
-level = "ERROR" AND country = "US"
-
-# All requests that created an item
-message = "Item created"
-
-# Failed spans only
-type = "trace_span" AND success = false
+# Business warnings on successful responses
+level = "warn" AND status = 200
 
 # Filter by service (useful in multi-worker accounts)
-service = "hono-worker" AND level = "ERROR"
-
-# Requests from a specific Cloudflare colo
-colo = "ORD" AND type = "trace_span"
+service = "hono-worker" AND level = "error"
 ```
 
-Operators: `=`, `!=`, `>`, `<`, `>=`, `<=`, `contains`, `startsWith`, `AND`, `OR`, `NOT`
+Operators: `=`, `!=`, `>`, `>=`, `<`, `<=` and `:` (contains). Functions: `contains(field, value)`, `startsWith(field, prefix)`, `regex(field, pattern)` and `exists(field)`. Combine conditions with `AND`, `OR` and `NOT`. See the [query language announcement](https://developers.cloudflare.com/changelog/post/2026-02-24-observability-query-language/).
 
 #### Visualizations
 
 Build charts directly in the Observability tab using the Query Builder:
 
-- **Error rate over time** — group by `level`, filter `level = "ERROR"`, chart count over time
-- **Span duration distribution** — filter `type = "trace_span"`, group by `span_name`, visualize p50/p95/p99
-- **Request volume by country** — group by `country`, count invocations
-- **Top slow operations** — filter `type = "trace_span"`, sort by `duration_ms` descending
+- **Error rate over time**: filter `level = "error"`, chart count over time
+- **Latency by route**: group by `route`, visualize p50/p95/p99 of `durationMs`
+- **Status mix by route**: group by `route` and `status`, count events
+- **Top slow routes**: group by `route`, sort by `durationMs` descending
 
-Charts are shareable — generate a URL to send a specific query or visualization to a teammate.
+Charts are shareable. Generate a URL to send a specific query or visualization to a teammate.
 
 #### REST API
 
@@ -664,13 +439,13 @@ GET /accounts/{account_id}/workers/observability/keys
 # Run a structured query
 POST /accounts/{account_id}/workers/observability/query
 {
-  "query": "service = \"hono-worker\" AND level = \"ERROR\"",
+  "query": "service = \"hono-worker\" AND level = \"error\"",
   "timeRange": { "from": "2026-04-14T00:00:00Z", "to": "2026-04-14T23:59:59Z" },
   "limit": 100
 }
 
 # List unique values for a field (for building filter UIs)
-GET /accounts/{account_id}/workers/observability/values?key=colo
+GET /accounts/{account_id}/workers/observability/values?key=route
 ```
 
 Useful for building internal dashboards, alerting pipelines, or automated incident reports.
@@ -713,8 +488,7 @@ Workers exports OpenTelemetry-compatible traces and logs to any OTLP/HTTP endpoi
 With an OTLP destination you get a proper trace waterfall showing:
 
 - Platform auto-spans (handler, outbound fetch, KV, R2, DO) from Workers runtime
-- Your custom `captureAsync` / `@tracer.captureMethod()` spans nested inside
-- Full correlation between spans and application log entries via `correlation_id`
+- The `traceId` on each log line, which joins the line to its trace
 
 ---
 
@@ -728,16 +502,15 @@ Once in R2, query with:
 
 ```bash
 # R2 SQL (serverless, Cloudflare-native)
-SELECT message, country, duration_ms
+SELECT message, route, status, durationMs
 FROM read_parquet('r2://your-bucket/workers-logs/*.parquet')
-WHERE level = 'ERROR'
+WHERE level = 'error'
   AND timestamp > NOW() - INTERVAL '30' DAY
 
 # DuckDB locally (download R2 files first)
-duckdb -c "SELECT span_name, AVG(duration_ms), COUNT(*)
+duckdb -c "SELECT route, AVG(durationMs), COUNT(*)
            FROM 'workers-logs/*.json'
-           WHERE type = 'trace_span'
-           GROUP BY span_name ORDER BY 2 DESC"
+           GROUP BY route ORDER BY 2 DESC"
 ```
 
 Useful for: monthly error rate reports, billing analytics keyed on business events, capacity planning from request volume trends.
@@ -775,11 +548,10 @@ pnpm clean        # Remove all build artifacts
 workers-powertools/
 ├── packages/
 │   ├── commons/           # Shared types, correlation ID, CF properties
-│   ├── logger/            # Structured logging
+│   ├── logger/            # Request-scoped wide-event logger
 │   ├── metrics/           # Analytics Engine metrics
-│   ├── tracer/            # Trace enrichment & correlation
 │   ├── idempotency/       # Exactly-once execution
-│   └── hono/              # Hono middleware adapters (logger, metrics, tracer, idempotency)
+│   └── hono/              # Hono middleware adapters (logger, metrics, idempotency)
 ├── examples/
 │   ├── vanilla-worker/    # Plain Workers example (no framework)
 │   └── hono-worker/       # Hono example with middleware adapters

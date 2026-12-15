@@ -22,12 +22,8 @@ const PACKAGES = [
   "packages/commons",
   "packages/logger",
   "packages/metrics",
-  "packages/tracer",
   "packages/idempotency",
   "packages/hono",
-  "packages/agents",
-  "packages/tanstack-start",
-  "packages/astro",
 ];
 
 /**
