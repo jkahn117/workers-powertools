@@ -5,8 +5,9 @@
  *
  * KV, per https://developers.cloudflare.com/kv/:
  * - Reads are served from a per-location cache for 60 seconds (the default `cacheTtl`), and
- *   negative lookups are cached too. A write is visible at once in the location that made it and
- *   only after that cache expires elsewhere.
+ *   negative lookups are cached too. KV says a write is usually visible at once in the location
+ *   that made it, not always; the fake always makes it visible there, and elsewhere only after
+ *   that cache expires.
  * - Concurrent writes to one key: the last write wins. There is no conditional write.
  * - `expirationTtl` below 60 is rejected (the message is the one Miniflare gives).
  * - More than one write to the same key per second is rejected with a 429.

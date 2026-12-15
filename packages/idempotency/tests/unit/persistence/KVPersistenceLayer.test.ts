@@ -158,6 +158,36 @@ describe("KVPersistenceLayer", () => {
     await expect(layer.getRecord("fast")).resolves.toMatchObject({ status: "COMPLETED" });
   });
 
+  it("putRecord does not retry a 429: another request just wrote the key, so it is a conflict", async () => {
+    // Both locations looked the key up recently, so each serves a cached miss.
+    const east = kv.location();
+    const west = kv.location();
+    await east.get("idempotency:race429");
+    await west.get("idempotency:race429");
+    const claim = { idempotencyKey: "race429", status: "IN_PROGRESS" as const, expiresAt: Date.now() + 60_000 };
+    await layerFor(east).putRecord({ ...claim, payloadHash: "east" });
+
+    await expect(settle(layerFor(west).putRecord({ ...claim, payloadHash: "west" }))).rejects.toThrow(
+      IdempotencyConflictError,
+    );
+
+    expect(JSON.parse(kv.central.get("idempotency:race429")!.value)).toMatchObject({ payloadHash: "east" });
+  });
+
+  it("does not retry an error that is not KV's 429, even one containing those digits", async () => {
+    const put = vi.fn(async () => {
+      throw new Error("KV PUT failed: 413 Value length of 26214429 exceeds limit of 26214400.");
+    });
+    const failing = new KVPersistenceLayer({
+      binding: { get: async () => null, put, delete: put } as unknown as KVNamespace,
+    });
+
+    await expect(
+      settle(failing.updateRecord({ idempotencyKey: "big", status: "COMPLETED", expiresAt: Date.now() + 60_000 }, 1)),
+    ).rejects.toThrow(/413/);
+    expect(put).toHaveBeenCalledOnce();
+  });
+
   describe("malformed records", () => {
     it.each([
       ["not JSON", "{oops"],
@@ -224,7 +254,9 @@ describe("KVPersistenceLayer", () => {
       expect(handler).toHaveBeenCalledOnce();
     });
 
-    it("rejects a duplicate in the same location while the first is in progress", async () => {
+    it("rejects a duplicate in the same location once the claim is visible there", async () => {
+      // KV says a write is usually visible at once in the location that made it, not always. The
+      // fake makes it visible at once, so this shows the check works, not that KV guarantees it.
       let release!: () => void;
       const idempotentFn = makeIdempotent(
         () =>
@@ -246,7 +278,7 @@ describe("KVPersistenceLayer", () => {
       await settle(first);
     });
 
-    it("cannot stop concurrent first requests in different locations from both running (documented limit)", async () => {
+    it("cannot stop a second location that serves a cached miss from running too (documented limit)", async () => {
       const handler = vi.fn().mockResolvedValue("ok");
       const inLocation = (where: FakeKVLocation) =>
         makeIdempotent(handler, { persistenceLayer: layerFor(where), config });
@@ -258,7 +290,11 @@ describe("KVPersistenceLayer", () => {
       await east.get(kvKey);
       await west.get(kvKey);
 
-      await settle(Promise.allSettled([inLocation(east)({ id: "race" }), inLocation(west)({ id: "race" })]));
+      // West's request arrives after east's claim but within west's 60-second cached miss. Within one
+      // second of east's write, KV's 429 turns it into a conflict instead.
+      await settle(inLocation(east)({ id: "race" }));
+      vi.advanceTimersByTime(1500);
+      await settle(inLocation(west)({ id: "race" }));
 
       expect(handler).toHaveBeenCalledTimes(2);
     });

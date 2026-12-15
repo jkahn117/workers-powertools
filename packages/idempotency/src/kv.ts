@@ -17,15 +17,23 @@ import { malformedRecordError, parseRecord } from "./record";
 const MIN_TTL_SECONDS = 60;
 
 /**
- * KV allows one write per key per second and rejects more with a 429. A claim followed by a fast
- * function's result is two writes to one key, so a rate-limited write is retried after a second.
+ * KV allows one write per key per second and rejects more with this message
+ * (https://developers.cloudflare.com/kv/api/write-key-value-pairs/#limits-to-kv-writes-to-the-same-key).
+ */
+function isRateLimited(error: unknown): boolean {
+  return String(error).includes("429 Too Many Requests");
+}
+
+/**
+ * A claim followed by a fast function's result or release is two writes to one key, so a
+ * rate-limited result write or release is retried after a second, up to three attempts.
  */
 async function retryRateLimited(write: () => Promise<void>): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await write();
     } catch (error) {
-      if (attempt === 3 || !String(error).includes("429")) {
+      if (attempt === 3 || !isRateLimited(error)) {
         throw error;
       }
       await new Promise((resolve) => {
@@ -78,14 +86,20 @@ export class KVPersistenceLayer implements PersistenceLayer {
     if (await this.getRecord(record.idempotencyKey)) {
       throw new IdempotencyConflictError(record.idempotencyKey);
     }
-    await this.write(record);
+    try {
+      await this.write(record);
+    } catch (error) {
+      // Not retried: a 429 here means another request wrote this key within the last second, and a
+      // retry would overwrite its claim.
+      throw isRateLimited(error) ? new IdempotencyConflictError(record.idempotencyKey) : error;
+    }
   }
 
   async updateRecord(record: IdempotencyRecord, claimExpiresAt: number): Promise<boolean> {
     if (!(await this.holdsClaim(record.idempotencyKey, claimExpiresAt))) {
       return false;
     }
-    await this.write(record);
+    await retryRateLimited(() => this.write(record));
     return true;
   }
 
@@ -125,8 +139,6 @@ export class KVPersistenceLayer implements PersistenceLayer {
   private write(record: IdempotencyRecord): Promise<void> {
     // The KV TTL only clears storage; `expiresAt` decides when the record stops counting.
     const expirationTtl = Math.max(MIN_TTL_SECONDS, Math.ceil((record.expiresAt - Date.now()) / 1000));
-    return retryRateLimited(() =>
-      this.binding.put(this.buildKey(record.idempotencyKey), JSON.stringify(record), { expirationTtl }),
-    );
+    return this.binding.put(this.buildKey(record.idempotencyKey), JSON.stringify(record), { expirationTtl });
   }
 }
