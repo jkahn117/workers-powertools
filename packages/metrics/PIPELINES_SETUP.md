@@ -2,7 +2,7 @@
 
 This guide creates the Basin Pipelines resources that `PipelinesBackend` writes to: an R2 bucket with Basin Catalog, a stream, a sink and a pipeline. Basin Pipelines was called Cloudflare Pipelines before Basin's general availability on 2026-10-01; resources created under the old name keep working.
 
-The commands are `wrangler basin ...`, which needs a recent Wrangler. Wrangler 4.173.1 has them; 4.87.0 does not, and names the same commands `wrangler pipelines ...` and `wrangler r2 bucket catalog ...`.
+The commands use the [`cf` CLI](https://developers.cloudflare.com/cf/) 1.1.0 or later, signed in with `cf auth login` or an API token in `CLOUDFLARE_API_TOKEN`. Also set `CLOUDFLARE_ACCOUNT_ID`: the sink and the Basin SQL query take the account ID as a value. `cf` has no interactive setup wizard for Basin Pipelines and no command for Basin SQL queries, so steps 2 to 5 create each resource in turn and step 7 calls the Basin SQL REST API.
 
 Sources: [Basin Pipelines](https://developers.cloudflare.com/basin-pipelines/), [manage streams](https://developers.cloudflare.com/basin-pipelines/streams/manage-streams/), [writing to streams](https://developers.cloudflare.com/basin-pipelines/streams/writing-to-streams/), [Basin Catalog sink](https://developers.cloudflare.com/basin-pipelines/sinks/available-sinks/r2-data-catalog/), [manage pipelines](https://developers.cloudflare.com/basin-pipelines/pipelines/manage-pipelines/), [Basin SQL](https://developers.cloudflare.com/basin-sql/query-data/).
 
@@ -32,51 +32,55 @@ The sink writes to Basin Catalog with an R2 API token. In the dashboard, go to *
 ## 2. Create an R2 bucket and enable Basin Catalog
 
 ```bash
-npx wrangler r2 bucket create my-metrics
-npx wrangler basin catalog enable my-metrics
+cf r2 buckets create --name my-metrics
+cf basin-catalog enable my-metrics
 ```
 
-`wrangler basin catalog get my-metrics` prints the warehouse name, which queries need.
+`cf basin-catalog get my-metrics` shows the catalog's status.
 
 ## 3. Create the stream
 
 ```bash
 cp node_modules/@workers-powertools/metrics/schema.json ./metrics-schema.json
 
-npx wrangler basin pipelines streams create metrics_stream \
-  --schema-file metrics-schema.json \
-  --http-enabled false
+cf pipelines streams create \
+  --name metrics_stream \
+  --schema-fields "$(node -p 'JSON.stringify(require("./metrics-schema.json").fields)')" \
+  --http-enabled false --http-authentication true \
+  --worker-binding-enabled true
 ```
 
-Note the stream ID in the output. A stream's schema cannot be changed after creation. A record that does not match the schema is accepted and then dropped during processing; the stream's user error metrics show why.
+`--schema-fields` takes the `fields` array from `schema.json`. The stream accepts records only from the Worker binding; `cf` requires `--http-authentication` whenever an `--http-*` flag is set, and it has no effect while the HTTP endpoint is off. Note the stream ID in the output. A stream's schema cannot be changed after creation. A record that does not match the schema is accepted and then dropped during processing; the stream's user error metrics show why.
 
 ## 4. Create the sink
 
 ```bash
-npx wrangler basin pipelines sinks create metrics_sink \
-  --type r2-data-catalog \
-  --bucket my-metrics \
-  --namespace default \
-  --table metrics \
-  --catalog-token "$CATALOG_TOKEN" \
-  --roll-interval 60
+cf pipelines sinks create \
+  --name metrics_sink \
+  --type basin_catalog \
+  --sink-config-account-id "$CLOUDFLARE_ACCOUNT_ID" \
+  --sink-config-bucket my-metrics \
+  --sink-config-namespace default \
+  --sink-config-table-name metrics \
+  --sink-config-token "$CATALOG_TOKEN" \
+  --sink-config-rolling-policy-interval-seconds 60
 ```
 
-`--type r2-data-catalog` writes Apache Iceberg tables to Basin Catalog. Parquet with `zstd` compression is the default. A Basin Catalog sink rolls files every 300 seconds by default, and no more often than every 60. After creation you can change only a sink's credentials and, through the API, its rolling policy; to change anything else, delete the sink and create it again ([manage sinks](https://developers.cloudflare.com/basin-pipelines/sinks/manage-sinks/#limitations)).
+`--type basin_catalog` writes Apache Iceberg tables to Basin Catalog, as Parquet with `zstd` compression by default. The older value `r2_data_catalog` is also accepted. A Basin Catalog sink rolls files every 300 seconds by default, and no more often than every 60. After creation you can change only a sink's credentials and, through the API, its rolling policy; to change anything else, delete the sink and create it again ([manage sinks](https://developers.cloudflare.com/basin-pipelines/sinks/manage-sinks/#limitations)).
 
 ## 5. Create the pipeline
 
 Pass every record through unchanged:
 
 ```bash
-npx wrangler basin pipelines create metrics_pipeline \
+cf pipelines create --name metrics_pipeline \
   --sql "INSERT INTO metrics_sink SELECT * FROM metrics_stream"
 ```
 
 Or turn the declared dimensions into columns with the pipeline SQL function `json_get_str`, which returns an empty string for a missing key. List the dimensions your definitions declare:
 
 ```bash
-npx wrangler basin pipelines create metrics_pipeline --sql "
+cf pipelines create --name metrics_pipeline --sql "
 INSERT INTO metrics_sink
 SELECT
   namespace, service, metric_name, metric_unit, metric_value, timestamp, correlation_id,
@@ -85,20 +89,16 @@ SELECT
 FROM metrics_stream"
 ```
 
-A pipeline's SQL cannot be changed after creation. To change it, delete the pipeline with `wrangler basin pipelines delete <PIPELINE_ID>` and create it again. See the [JSON functions](https://developers.cloudflare.com/basin-pipelines/sql-reference/scalar-functions/json/).
-
-`wrangler basin pipelines setup` runs steps 2 to 5 as an interactive wizard. It creates the bucket and enables Basin Catalog if needed.
+A pipeline's SQL cannot be changed after creation. To change it, delete the pipeline with `cf pipelines delete <PIPELINE_ID>` and create it again. See the [JSON functions](https://developers.cloudflare.com/basin-pipelines/sql-reference/scalar-functions/json/).
 
 ## 6. Bind the stream to your Worker
 
-```jsonc
-// wrangler.jsonc
-{
-  "pipelines": [{ "binding": "METRICS_STREAM", "stream": "<STREAM_ID>" }],
-}
+```typescript
+// cloudflare.config.ts, in worker.env
+METRICS_STREAM: bindings.pipeline({ streamId: "<STREAM_ID>" }),
 ```
 
-`stream` replaced the older `pipeline` key, which still works with a deprecation warning. The value is the stream ID, not the pipeline name.
+The value is the stream ID, not the pipeline name.
 
 ```typescript
 const metrics = createMetrics({
@@ -111,28 +111,30 @@ const metrics = createMetrics({
 ctx.waitUntil(metrics.flush());
 ```
 
-`wrangler types` generates a typed `Pipeline<...>` binding from the stream's schema; it works with `PipelinesBackend`.
+To type the binding, pass a record type: with `bindings.pipeline<MetricRecord>({ streamId })`, `cf workers types` declares `env.METRICS_STREAM` as `Pipeline<MetricRecord>`, which `PipelinesBackend` accepts. Under `cf dev` the binding is a local stand-in: `send()` resolves and the records go nowhere, so check the stream only after `cf deploy`.
 
 ## 7. Query with Basin SQL
+
+`cf` has no Basin SQL command, so call the [Basin SQL REST API](https://developers.cloudflare.com/basin-sql/query-data/#query-via-api) with the token from step 1. The URL names the bucket:
 
 ```bash
 export WRANGLER_BASIN_SQL_AUTH_TOKEN=your-api-token
 
-npx wrangler basin sql query YOUR_WAREHOUSE "
-  SELECT payment_method, region, COUNT(*) AS data_points, SUM(metric_value) AS orders
-  FROM default.metrics
-  WHERE metric_name = 'orderPlaced'
-  GROUP BY payment_method, region
-  ORDER BY orders DESC"
+curl -X POST "https://api.sql.cloudflarestorage.com/api/v1/accounts/$CLOUDFLARE_ACCOUNT_ID/basin-sql/query/my-metrics" \
+  -H "Authorization: Bearer $WRANGLER_BASIN_SQL_AUTH_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data @- <<'EOF'
+{"query": "SELECT payment_method, region, COUNT(*) AS data_points, SUM(metric_value) AS orders FROM default.metrics WHERE metric_name = 'orderPlaced' GROUP BY payment_method, region ORDER BY orders DESC"}
+EOF
 ```
 
-This query reads the columns that the second pipeline in step 5 creates. Rows appear after the sink's roll interval. Basin Pipelines does not sample, so `COUNT(*)` and `SUM` are exact.
+`WRANGLER_BASIN_SQL_AUTH_TOKEN` is the variable name Cloudflare's Basin SQL docs use; any name works for the `curl` call. This query reads the columns that the second pipeline in step 5 creates. Rows appear after the sink's roll interval. Basin Pipelines does not sample, so `COUNT(*)` and `SUM` are exact.
 
 ## Common problems
 
 | Problem | Cause | Fix |
 | --- | --- | --- |
-| `Pipelines binding is undefined` warning | No `pipelines` binding, or the Worker was not redeployed | Add the binding with the stream ID and deploy |
+| `Pipelines binding is undefined` warning | No `bindings.pipeline()` entry in `cloudflare.config.ts`, or the Worker was not redeployed | Add the binding with the stream ID and run `cf deploy` |
 | Records sent, nothing in the table | Records do not match the stream schema, or the roll interval has not passed | Check the stream's user error metrics; wait for the roll interval |
 | Need a new top-level column | A stream's schema cannot change | Keep dimensions in the `dimensions` JSON field, or create a new stream |
 | Need different pipeline SQL | A pipeline's SQL cannot change | Delete and recreate the pipeline |

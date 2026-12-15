@@ -156,11 +156,9 @@ Lines go to `console.log`, `console.warn` or `console.error` according to the le
 
 The floor is `debug`, `info`, `warn`, `error` or `silent`, matched case-insensitively. The logger reads the `level` option first, then `env.POWERTOOLS_LOG_LEVEL`, then uses `info`. An event whose final level is below the floor is not written. `silent` writes nothing, errors included.
 
-```jsonc
-// wrangler.jsonc
-{
-  "vars": { "POWERTOOLS_LOG_LEVEL": "warn" },
-}
+```typescript
+// cloudflare.config.ts, in worker.env
+POWERTOOLS_LOG_LEVEL: bindings.text("warn"),
 ```
 
 With that setting, only requests that recorded a `warn` or `error` produce a line.
