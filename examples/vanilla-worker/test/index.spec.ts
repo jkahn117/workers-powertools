@@ -12,6 +12,24 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, it, expect, vi } from "vite-plus/test";
 
+/** Store a record as the KV layer would: its key is the SHA-256 of the Idempotency-Key value. */
+async function storeRecord(idempotencyKeyHeader: string, status: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(idempotencyKeyHeader));
+  const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  await env.IDEMPOTENCY_KV.put(
+    `idempotency:${hash}`,
+    JSON.stringify({ idempotencyKey: hash, status, expiresAt: Date.now() + 60_000 }),
+  );
+}
+
+function postItem(idempotencyKeyHeader: string) {
+  return exports.default.fetch("http://example.com/items", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKeyHeader },
+    body: JSON.stringify({ name: "Widget" }),
+  });
+}
+
 describe("Items API", () => {
   describe("GET /items", () => {
     it("returns an empty array initially", async () => {
@@ -83,21 +101,23 @@ describe("Items API", () => {
   describe("Idempotency (after Step 4)", () => {
     it.todo("second POST with same Idempotency-Key returns 200 with stored result");
     it("second POST with same key while first is in-progress returns 409", async () => {
-      // A claim another request holds: the record key is the SHA-256 of the Idempotency-Key value.
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("busy-1"));
-      const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-      await env.IDEMPOTENCY_KV.put(
-        `idempotency:${hash}`,
-        JSON.stringify({ idempotencyKey: hash, status: "IN_PROGRESS", expiresAt: Date.now() + 60_000 }),
-      );
+      // A claim another request holds.
+      await storeRecord("busy-1", "IN_PROGRESS");
 
-      const response = await exports.default.fetch("http://example.com/items", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": "busy-1" },
-        body: JSON.stringify({ name: "Widget" }),
-      });
+      const response = await postItem("busy-1");
 
       expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: "idempotency_in_progress" });
+    });
+
+    it("POST with a key whose first request completed without a stored result returns 409 with its own code", async () => {
+      // The first request created the item, but its result could not be stored.
+      await storeRecord("done-1", "COMPLETED_WITHOUT_RESULT");
+
+      const response = await postItem("done-1");
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: "idempotency_response_not_stored" });
     });
   });
 });
