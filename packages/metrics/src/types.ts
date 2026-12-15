@@ -36,14 +36,14 @@ export interface MetricsBackend {
    * Write metric entries asynchronously. Awaitable — use with
    * ctx.waitUntil(metrics.flush()) so writes don't block the response.
    */
-  write(entries: MetricEntry[], context: MetricContext): Promise<void>;
+  write(entries: Array<MetricEntry>, context: MetricContext): Promise<void>;
 
   /**
    * Write metric entries synchronously (fire-and-forget).
    * Use in Durable Object RPC methods and alarm handlers where
    * ExecutionContext is not always available.
    */
-  writeSync(entries: MetricEntry[], context: MetricContext): void;
+  writeSync(entries: Array<MetricEntry>, context: MetricContext): void;
 }
 
 /**

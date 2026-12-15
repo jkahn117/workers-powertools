@@ -12,10 +12,9 @@
  */
 
 import { readFileSync, existsSync } from "node:fs";
-import { resolve, join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve, join } from "node:path";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT = resolve(import.meta.dirname, "..");
 
 /** Packages to validate — keep in sync with the workspace packages list. */
 const PACKAGES = [
@@ -77,7 +76,7 @@ for (const pkgDir of PACKAGES) {
       console.error(
         `FAIL  ${pkg.name}: exports declares "${relativePath}" but the file does not exist.\n` +
           `      Expected: ${absolutePath}\n` +
-          `      Run \`pnpm build\` and verify the tsup entry list is complete.`,
+          `      Run \`pnpm build\` and verify the package's \`pack.entry\` list in vite.config.ts.`,
       );
       failed = true;
     } else {

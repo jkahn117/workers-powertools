@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect } from "vite-plus/test";
 import { PowertoolsBase } from "../../src/powertoolsBase";
 
 // Concrete subclass for testing the abstract base
@@ -50,7 +50,7 @@ describe("PowertoolsBase", () => {
 
     it("returns parsed env value when no explicit value", () => {
       const util = new TestUtil();
-      expect(util.testResolveConfig(undefined, "42", 0, (v) => parseInt(v, 10))).toBe(42);
+      expect(util.testResolveConfig(undefined, "42", 0, (v) => Number.parseInt(v, 10))).toBe(42);
     });
 
     it("returns default when both explicit and env are absent", () => {

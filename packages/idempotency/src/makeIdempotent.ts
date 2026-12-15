@@ -41,6 +41,8 @@ export function makeIdempotent<TEvent, TResult>(
 
     if (existing) {
       if (existing.status === "COMPLETED" && existing.result !== undefined) {
+        // The stored result is the earlier return value of the same function.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         return existing.result as TResult;
       }
 

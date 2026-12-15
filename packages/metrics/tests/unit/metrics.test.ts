@@ -1,13 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vite-plus/test";
 import { Metrics } from "../../src/metrics";
 import { MetricUnit } from "../../src/units";
 import type { MetricsBackend, MetricEntry, MetricContext } from "../../src/types";
 import type { PipelineBinding } from "../../src/pipelinesBackend";
 
 function makeMockBackend(): MetricsBackend & {
-  writtenEntries: { entries: MetricEntry[]; context: MetricContext }[];
+  writtenEntries: Array<{ entries: Array<MetricEntry>; context: MetricContext }>;
 } {
-  const writtenEntries: { entries: MetricEntry[]; context: MetricContext }[] = [];
+  const writtenEntries: Array<{ entries: Array<MetricEntry>; context: MetricContext }> = [];
   return {
     writtenEntries,
     async write(entries, context) {
@@ -72,10 +72,10 @@ describe("Metrics / setBackend", () => {
     const { PipelinesBackend } = await import("../../src/pipelinesBackend");
     const fakeBinding = { send: vi.fn() };
     const backend1 = new PipelinesBackend({
-      binding: fakeBinding as unknown as PipelineBinding,
+      binding: fakeBinding,
     });
     const backend2 = new PipelinesBackend({
-      binding: fakeBinding as unknown as PipelineBinding,
+      binding: fakeBinding,
     });
 
     const metrics = new Metrics({ namespace: "ns" });
@@ -91,10 +91,10 @@ describe("Metrics / setBackend", () => {
     const binding1 = { send: vi.fn() };
     const binding2 = { send: vi.fn() };
     const backend1 = new PipelinesBackend({
-      binding: binding1 as unknown as PipelineBinding,
+      binding: binding1,
     });
     const backend2 = new PipelinesBackend({
-      binding: binding2 as unknown as PipelineBinding,
+      binding: binding2,
     });
 
     const metrics = new Metrics({ namespace: "ns" });
@@ -381,9 +381,9 @@ describe("Metrics / PipelinesBackend (integration)", () => {
   it("sends named-field JSON records with metric value as metric_value", async () => {
     const { PipelinesBackend } = await import("../../src/pipelinesBackend");
 
-    const sent: unknown[] = [];
+    const sent: Array<unknown> = [];
     const fakePipeline = {
-      send: vi.fn(async (records: unknown[]) => sent.push(...records)),
+      send: vi.fn(async (records: Array<unknown>) => sent.push(...records)),
     };
 
     const backend = new PipelinesBackend({
@@ -408,9 +408,9 @@ describe("Metrics / PipelinesBackend (integration)", () => {
 
   it("does not include correlation_id when undefined", async () => {
     const { PipelinesBackend } = await import("../../src/pipelinesBackend");
-    const sent: unknown[] = [];
+    const sent: Array<unknown> = [];
     const fakePipeline = {
-      send: vi.fn(async (records: unknown[]) => sent.push(...records)),
+      send: vi.fn(async (records: Array<unknown>) => sent.push(...records)),
     };
     const backend = new PipelinesBackend({
       binding: fakePipeline as unknown as PipelineBinding,
@@ -434,9 +434,9 @@ describe("Metrics / PipelinesBackend (integration)", () => {
 
   it("includes correlation_id when provided in context", async () => {
     const { PipelinesBackend } = await import("../../src/pipelinesBackend");
-    const sent: unknown[] = [];
+    const sent: Array<unknown> = [];
     const fakePipeline = {
-      send: vi.fn(async (records: unknown[]) => sent.push(...records)),
+      send: vi.fn(async (records: Array<unknown>) => sent.push(...records)),
     };
     const backend = new PipelinesBackend({
       binding: fakePipeline as unknown as PipelineBinding,
@@ -488,7 +488,7 @@ describe("Metrics / AnalyticsEngineBackend (integration)", () => {
     const { AnalyticsEngineBackend } = await import("../../src/analyticsEngineBackend");
     const writeDataPoint = vi.fn();
     const backend = new AnalyticsEngineBackend({
-      binding: { writeDataPoint } as unknown as AnalyticsEngineDataset,
+      binding: { writeDataPoint },
     });
 
     await backend.write(

@@ -17,6 +17,8 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "catalog:",
+    "@vitest/runner": "catalog:",
+    "@vitest/snapshot": "catalog:",
     "esbuild": "^0.28.0",
     "vitest": "catalog:",
     "wrangler": "^4.81.0"

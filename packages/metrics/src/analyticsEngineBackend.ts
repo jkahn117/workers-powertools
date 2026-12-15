@@ -66,13 +66,13 @@ export class AnalyticsEngineBackend implements MetricsBackend {
     this.binding = options.binding;
   }
 
-  async write(entries: MetricEntry[], context: MetricContext): Promise<void> {
+  async write(entries: Array<MetricEntry>, context: MetricContext): Promise<void> {
     // writeDataPoint is synchronous and fire-and-forget — the async
     // signature satisfies the MetricsBackend interface contract.
     this.writeSync(entries, context);
   }
 
-  writeSync(entries: MetricEntry[], context: MetricContext): void {
+  writeSync(entries: Array<MetricEntry>, context: MetricContext): void {
     for (const entry of entries) {
       this.writeEntry(entry, context);
     }

@@ -38,7 +38,7 @@ const traces = new WeakMap<Context, RouteTrace>();
 export function traceRoutes(c: Context): void {
   const request = c.req as { routeIndex: unknown };
   const descriptor = Object.getOwnPropertyDescriptor(request, "routeIndex");
-  let current = descriptor?.value;
+  let current: unknown = descriptor?.value;
   // Anything but Hono's plain numeric field means the internals differ:
   // leave it alone, and handlerRoutePath falls back to the last match.
   if (traces.has(c) || typeof current !== "number" || !descriptor?.configurable) {

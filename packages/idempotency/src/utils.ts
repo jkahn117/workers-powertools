@@ -12,6 +12,8 @@ export function extractKeyFromEvent(event: unknown, keyPath: string): string {
         `Cannot extract idempotency key: path "${keyPath}" not found in event.`,
       );
     }
+    // Any non-null object is read by key.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     current = (current as Record<string, unknown>)[part];
   }
 

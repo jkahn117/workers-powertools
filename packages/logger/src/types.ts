@@ -64,7 +64,7 @@ export interface CreateLoggerOptions {
   /** Level floor. Overrides `env.POWERTOOLS_LOG_LEVEL`. Defaults to `"info"`. */
   level?: LogLevelFloor | Uppercase<LogLevelFloor>;
   /** Keys of `request.cf` to include under `cf`. None by default. */
-  cf?: readonly string[];
+  cf?: ReadonlyArray<string>;
   /** Fraction of non-error events to write, 0 to 1. Error events are always written. */
   sampleRate?: number;
   /** Runs on the final event just before it is written. See `@workers-powertools/logger/redact`. */

@@ -1,11 +1,15 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createLogger } from "../../src/index";
 import { BUILTIN_REDACT_PATTERNS, createRedactor } from "../../src/redact";
 
 afterEach(() => vi.restoreAllMocks());
 
-function capture(): Record<string, unknown>[] {
-  const lines: Record<string, unknown>[] = [];
+// A fresh parsed array whose item has an own "__proto__" key.
+const items = (): Array<unknown> =>
+  JSON.parse(`[{"__proto__":{"email":"jane@example.com"},"ok":1}]`) as Array<unknown>;
+
+function capture(): Array<Record<string, unknown>> {
+  const lines: Array<Record<string, unknown>> = [];
   const push = (line: string): void => {
     lines.push(JSON.parse(line) as Record<string, unknown>);
   };
@@ -63,12 +67,10 @@ describe("@workers-powertools/logger/redact", () => {
 
   it("keeps an own __proto__ key inside an array, as the unredacted event does", () => {
     const lines = capture();
-    const items = (): unknown[] =>
-      JSON.parse(`[{"__proto__":{"email":"jane@example.com"},"ok":1}]`) as unknown[];
     createLogger({ requestId: "r" }).emit({ items: items() });
     createLogger({ requestId: "r", redact: createRedactor() }).emit({ items: items() });
     const [plain, redacted] = lines.map(
-      (line) => (line["items"] as Record<string, unknown>[])[0]!,
+      (line) => (line["items"] as Array<Record<string, unknown>>)[0]!,
     );
     expect(Object.keys(plain!)).toEqual(["__proto__", "ok"]);
     expect(Object.keys(redacted!)).toEqual(["__proto__", "ok"]);
