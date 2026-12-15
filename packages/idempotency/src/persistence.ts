@@ -1,25 +1,29 @@
 /**
- * Status of an idempotency record.
+ * Status of an idempotency record. 0.x also listed `EXPIRED`, which no version of this package
+ * writes; the bundled layers still read a stored `EXPIRED` record as absent.
  */
-export type IdempotencyStatus = "IN_PROGRESS" | "COMPLETED" | "EXPIRED";
+export type IdempotencyStatus = "IN_PROGRESS" | "COMPLETED";
 
 /**
  * A stored idempotency record.
  */
 export interface IdempotencyRecord {
-  /** The idempotency key (hash of the event payload subset). */
+  /** The idempotency key: a SHA-256 hash of the value at `eventKeyPath`. */
   idempotencyKey: string;
 
   /** Current status of this execution. */
   status: IdempotencyStatus;
 
-  /** Unix timestamp (ms) when this record expires. */
+  /**
+   * Unix timestamp (ms) at which this record expires. For an IN_PROGRESS record this is the end of
+   * its in-progress lifetime; for a COMPLETED record, the end of its result TTL.
+   */
   expiresAt: number;
 
-  /** Stored result from the first successful execution. */
+  /** Stored result from the first successful execution, after a JSON round trip. */
   result?: unknown;
 
-  /** Hash of the input payload for validation. */
+  /** SHA-256 hash of the event, set when payload validation is on. */
   payloadHash?: string;
 }
 
@@ -30,23 +34,31 @@ export interface IdempotencyRecord {
 export interface PersistenceLayer {
   /**
    * Get an existing idempotency record by key.
-   * Returns undefined if no record exists or the record has expired.
+   * Returns undefined if no record exists or the record has expired (`expiresAt` at or before
+   * now). Must throw `IdempotencyMalformedRecordError`, not return undefined, for a live record it
+   * cannot read: that record may stand for work that already ran.
    */
   getRecord(idempotencyKey: string): Promise<IdempotencyRecord | undefined>;
 
   /**
-   * Save a new idempotency record with IN_PROGRESS status.
-   * Should throw if a non-expired record already exists (optimistic lock).
+   * Save a new idempotency record with IN_PROGRESS status, replacing an expired one.
+   * Should throw `IdempotencyConflictError` if a live record already exists. Only a store
+   * that can make this check and the write atomic stops two concurrent first calls from both
+   * running.
    */
   putRecord(record: IdempotencyRecord): Promise<void>;
 
   /**
-   * Update an existing record (e.g., to set status to COMPLETED with result).
+   * Replace this call's claim with its outcome (the COMPLETED record with the result), but only
+   * while the stored record is still that claim: `IN_PROGRESS` with `expiresAt` equal to
+   * `claimExpiresAt`. Returns `false` and changes nothing when the claim has been replaced, which
+   * happens when the call outlived `inProgressExpiresAfterSeconds` and another call took the key.
    */
-  updateRecord(record: IdempotencyRecord): Promise<void>;
+  updateRecord(record: IdempotencyRecord, claimExpiresAt: number): Promise<boolean>;
 
   /**
-   * Delete an idempotency record (e.g., on execution failure).
+   * Delete this call's claim after the function threw, with the same condition as `updateRecord`.
+   * Returns `false` and deletes nothing when the claim has been replaced.
    */
-  deleteRecord(idempotencyKey: string): Promise<void>;
+  deleteRecord(idempotencyKey: string, claimExpiresAt: number): Promise<boolean>;
 }

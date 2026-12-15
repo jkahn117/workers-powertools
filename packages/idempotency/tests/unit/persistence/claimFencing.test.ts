@@ -1,0 +1,161 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vite-plus/test";
+import { D1PersistenceLayer } from "../../../src/d1";
+import { KVPersistenceLayer } from "../../../src/kv";
+import { makeIdempotent, IdempotencyConflictError } from "../../../src/makeIdempotent";
+import { IdempotencyConfig } from "../../../src/config";
+import { hashPayload } from "../../../src/utils";
+import type { PersistenceLayer } from "../../../src/persistence";
+import { createFakeD1, createFakeKV, settle } from "../fakes";
+
+/** What a store holds for a key, read past the layer. */
+interface StoredRow {
+  status: unknown;
+  expiresAt: number;
+  result: unknown;
+}
+
+interface StoreUnderTest {
+  layer: PersistenceLayer;
+  initialize(): Promise<void>;
+  read(key: string): StoredRow | undefined;
+}
+
+function d1Store(): StoreUnderTest {
+  const d1 = createFakeD1();
+  const layer = new D1PersistenceLayer({ binding: d1.binding as unknown as D1Database });
+  return {
+    layer,
+    initialize: () => layer.initialize(),
+    read(key) {
+      const row = d1.db
+        .prepare("SELECT status, expires_at, result FROM idempotency_records WHERE idempotency_key = ?")
+        .get(key);
+      if (!row) {
+        return undefined;
+      }
+      const result = row["result"];
+      return {
+        status: row["status"],
+        expiresAt: Number(row["expires_at"]),
+        result: typeof result === "string" ? JSON.parse(result) : undefined,
+      };
+    },
+  };
+}
+
+function kvStore(): StoreUnderTest {
+  const kv = createFakeKV();
+  const layer = new KVPersistenceLayer({ binding: kv.location() as unknown as KVNamespace });
+  return {
+    layer,
+    initialize: async () => {},
+    read(key) {
+      const stored = kv.central.get(`idempotency:${key}`);
+      if (!stored || stored.expiresAt <= Date.now()) {
+        return undefined;
+      }
+      const parsed: unknown = JSON.parse(stored.value);
+      return parsed as StoredRow;
+    },
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/**
+ * Run A claims a key and is still running when its claim expires. Run B then takes the key over.
+ * A's later write or release must not touch B's claim or B's result.
+ */
+describe.each([
+  ["D1", d1Store],
+  ["KV, one location", kvStore],
+])("a run that outlives its claim (%s)", (_name, createStore) => {
+  const config = new IdempotencyConfig({ eventKeyPath: "id", inProgressExpiresAfterSeconds: 60 });
+  let store: StoreUnderTest;
+  let key: string;
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000_000);
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    store = createStore();
+    await store.initialize();
+    key = await hashPayload("slow");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function wrap(fn: () => Promise<string>) {
+    return makeIdempotent(fn, { persistenceLayer: store.layer, config });
+  }
+
+  /** Starts run A and returns once its claim has expired. Wrapped, since an async function would await it. */
+  async function startRunAAndOutliveItsClaim(a: Promise<string>): Promise<{ runA: Promise<string>; claimA: number }> {
+    const runA = wrap(() => a)({ id: "slow" });
+    runA.catch(() => {});
+    await vi.waitFor(() => expect(store.read(key)?.status).toBe("IN_PROGRESS"));
+    const claimA = store.read(key)!.expiresAt;
+    vi.setSystemTime(claimA);
+    return { runA, claimA };
+  }
+
+  it("A finishing after B completed returns A's result to A and keeps B's", async () => {
+    const a = deferred<string>();
+    const { runA } = await startRunAAndOutliveItsClaim(a.promise);
+    await expect(settle(wrap(async () => "B")({ id: "slow" }))).resolves.toBe("B");
+
+    a.resolve("A");
+
+    await expect(settle(runA)).resolves.toBe("A");
+    expect(store.read(key)).toMatchObject({ status: "COMPLETED", result: "B" });
+    expect(warn).toHaveBeenCalledOnce();
+    const third = vi.fn(async () => "C");
+    await expect(settle(wrap(third)({ id: "slow" }))).resolves.toBe("B");
+    expect(third).not.toHaveBeenCalled();
+  });
+
+  it("A throwing while B runs leaves B's claim in place", async () => {
+    const a = deferred<string>();
+    const b = deferred<string>();
+    const { runA, claimA } = await startRunAAndOutliveItsClaim(a.promise);
+    const runB = wrap(() => b.promise)({ id: "slow" });
+    await vi.waitFor(() => expect(store.read(key)?.expiresAt).toBeGreaterThan(claimA));
+
+    a.reject(new Error("A failed"));
+
+    await expect(settle(runA)).rejects.toThrow("A failed");
+    expect(store.read(key)?.status).toBe("IN_PROGRESS");
+    await expect(settle(wrap(async () => "C")({ id: "slow" }))).rejects.toThrow(IdempotencyConflictError);
+    expect(warn).toHaveBeenCalledOnce();
+
+    b.resolve("B");
+    await expect(settle(runB)).resolves.toBe("B");
+    expect(store.read(key)).toMatchObject({ status: "COMPLETED", result: "B" });
+  });
+
+  it("A throwing after B completed leaves B's result in place", async () => {
+    const a = deferred<string>();
+    const { runA } = await startRunAAndOutliveItsClaim(a.promise);
+    await expect(settle(wrap(async () => "B")({ id: "slow" }))).resolves.toBe("B");
+
+    a.reject(new Error("A failed"));
+
+    await expect(settle(runA)).rejects.toThrow("A failed");
+    expect(store.read(key)).toMatchObject({ status: "COMPLETED", result: "B" });
+    const third = vi.fn(async () => "C");
+    await expect(settle(wrap(third)({ id: "slow" }))).resolves.toBe("B");
+    expect(third).not.toHaveBeenCalled();
+  });
+});

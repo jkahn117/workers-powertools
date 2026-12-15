@@ -40,7 +40,6 @@ import { injectLogger } from "@workers-powertools/hono/logger";
 import { injectMetrics } from "@workers-powertools/hono/metrics";
 import type { LoggerVariables } from "@workers-powertools/hono/logger";
 import type { MetricsVariables } from "@workers-powertools/hono/metrics";
-import { IdempotencyConfig } from "@workers-powertools/idempotency";
 import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
 
 export interface Env {
@@ -61,11 +60,6 @@ const metricDefinitions = defineMetrics({
 
 // Lazily initialised on first request — env bindings unavailable at module scope.
 let persistenceLayer: KVPersistenceLayer | undefined;
-
-const idempotencyConfig = new IdempotencyConfig({
-  eventKeyPath: "$",
-  expiresAfterSeconds: 3600,
-});
 
 /**
  * ItemService encapsulates the business logic for the items resource.
@@ -123,7 +117,7 @@ app.post(
   "/items",
   async (c, next) => {
     persistenceLayer ??= new KVPersistenceLayer({ binding: c.env.IDEMPOTENCY_KV });
-    return injectIdempotency({ persistenceLayer, config: idempotencyConfig })(c, next);
+    return injectIdempotency({ persistenceLayer, expiresAfterSeconds: 3600 })(c, next);
   },
   async (c) => {
     const body = await c.req.json<{ name?: string }>();

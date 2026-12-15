@@ -1,5 +1,5 @@
 import { createMiddleware } from "hono/factory";
-import { makeIdempotent, IdempotencyConfig } from "@workers-powertools/idempotency";
+import { makeIdempotent, IdempotencyConfig, IdempotencyMalformedRecordError } from "@workers-powertools/idempotency";
 import type { PersistenceLayer } from "@workers-powertools/idempotency";
 
 /**
@@ -9,8 +9,30 @@ export interface InjectIdempotencyOptions {
   /** Persistence layer for storing idempotency records (KV, D1, etc.). */
   persistenceLayer: PersistenceLayer;
 
-  /** Configuration for key extraction and TTL. */
-  config: IdempotencyConfig;
+  /**
+   * Seconds a stored response is replayed.
+   * @default 3600
+   */
+  expiresAfterSeconds?: number;
+
+  /**
+   * Seconds a request's claim blocks the key. Set it above the longest time the handler runs.
+   * @default 60
+   */
+  inProgressExpiresAfterSeconds?: number;
+
+  /**
+   * Answer 422 when a key is reused with a different method, path, query string or body.
+   * @default true
+   */
+  payloadValidationEnabled?: boolean;
+
+  /**
+   * Lifetimes from an `IdempotencyConfig`, as in 0.x. Only `expiresAfterSeconds` and
+   * `inProgressExpiresAfterSeconds` are read, and the options above take precedence.
+   * @deprecated Pass the lifetimes directly.
+   */
+  config?: IdempotencyConfig;
 
   /**
    * Header name that carries the idempotency key.
@@ -19,77 +41,164 @@ export interface InjectIdempotencyOptions {
   headerName?: string;
 }
 
+function toBase64(buffer: ArrayBuffer): string {
+  let binary = "";
+  for (const byte of new Uint8Array(buffer)) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+/** Thrown for a stored response this middleware cannot rebuild. */
+function malformedResponseError(): Error {
+  return new Error("Idempotency: the stored response is malformed.");
+}
+
+function toHeaders(entries: Array<unknown>): Headers {
+  const headers = new Headers();
+  for (const entry of entries) {
+    if (!Array.isArray(entry)) {
+      throw malformedResponseError();
+    }
+    const pair: Array<unknown> = entry;
+    const [name, value] = pair;
+    if (typeof name !== "string" || typeof value !== "string") {
+      throw malformedResponseError();
+    }
+    headers.append(name, value);
+  }
+  return headers;
+}
+
+/** Rebuild a stored response. Responses stored by 0.x had a text body and only a content type. */
+function toResponse(stored: unknown): Response {
+  if (typeof stored !== "object" || stored === null || !("status" in stored) || typeof stored.status !== "number") {
+    throw malformedResponseError();
+  }
+  const { status } = stored;
+  const noBody = status === 204 || status === 205 || status === 304;
+
+  if ("body64" in stored && typeof stored.body64 === "string" && "headers" in stored && Array.isArray(stored.headers)) {
+    const body = noBody ? null : Uint8Array.from(atob(stored.body64), (char) => char.charCodeAt(0));
+    return new Response(body, { status, headers: toHeaders(stored.headers) });
+  }
+  if (
+    "body" in stored &&
+    typeof stored.body === "string" &&
+    "contentType" in stored &&
+    typeof stored.contentType === "string"
+  ) {
+    return new Response(noBody ? null : stored.body, { status, headers: { "content-type": stored.contentType } });
+  }
+  throw malformedResponseError();
+}
+
+/** What the middleware stores for a response it will replay. */
+interface StoredResponse {
+  status: number;
+  headers: Array<[string, string]>;
+  /** The body, base64-encoded so binary bodies replay byte for byte. */
+  body64: string;
+}
+
 /**
- * Hono middleware that checks idempotency before the handler runs.
+ * Hono middleware that runs the downstream handler once per idempotency key.
  *
- * If a matching completed record exists in the persistence layer,
- * the stored response is returned immediately without executing the
- * downstream handler. Concurrent duplicate requests receive a 409.
+ * A response with a status below 400 is stored and replayed for later requests with the same key.
+ * A response of 400 or above, or a thrown error, is not stored, so a retry runs the handler again.
+ * A duplicate that arrives while the first request is running gets 409; a key reused with a
+ * different method, path, query or body gets 422 when payload validation is on (the default); a
+ * stored record that cannot be read gets 500 without running the handler.
  *
- * @param options - Idempotency configuration, persistence layer, and optional header name.
+ * @param options - Persistence layer, lifetimes, payload validation and optional header name.
  */
 export function injectIdempotency(options: InjectIdempotencyOptions) {
-  const { config, headerName = "idempotency-key" } = options;
+  const { headerName = "idempotency-key" } = options;
+  const config = new IdempotencyConfig({
+    eventKeyPath: "key",
+    expiresAfterSeconds: options.expiresAfterSeconds ?? options.config?.expiresAfterSeconds,
+    inProgressExpiresAfterSeconds:
+      options.inProgressExpiresAfterSeconds ?? options.config?.inProgressExpiresAfterSeconds,
+    payloadValidationEnabled: options.payloadValidationEnabled ?? true,
+  });
 
   return createMiddleware(async (c, next) => {
     const idempotencyKey = c.req.header(headerName);
 
-    // If no idempotency key header is present, skip the check
-    // and let the request proceed normally.
+    // Without a key the request runs unprotected, as it would without this middleware.
     if (!idempotencyKey) {
       await next();
       return;
     }
 
-    // Track whether the handler actually ran so we know if the result
-    // came from cache or a live execution.
+    // Thrown out of the wrapped handler so makeIdempotent releases the key instead of storing a failure.
+    const notStored = new Error("Idempotency: response not stored");
     let handlerRan = false;
 
     const idempotentHandler = makeIdempotent(
-      async (_event: { key: string }) => {
+      async (_event: unknown): Promise<StoredResponse> => {
         handlerRan = true;
         await next();
 
-        // Capture the response body and status to store as the result.
-        const body = await c.res.clone().text();
-        const status = c.res.status;
-        const contentType = c.res.headers.get("content-type") ?? "application/json";
-
-        return { body, status, contentType };
+        const response = c.res;
+        if (c.error || response.status >= 400) {
+          throw notStored;
+        }
+        return {
+          status: response.status,
+          headers: [...response.headers].filter(([name]) => name !== "set-cookie"),
+          body64: toBase64(await response.clone().arrayBuffer()),
+        };
       },
       {
         get persistenceLayer() {
           return options.persistenceLayer;
         },
-        // Wrap the key string in an object so extractKeyFromEvent can
-        // traverse it with a simple dot-notation path.
-        config: new IdempotencyConfig({
-          eventKeyPath: "key",
-          expiresAfterSeconds: config.expiresAfterSeconds,
-          payloadValidationEnabled: config.payloadValidationEnabled,
-        }),
+        config,
       },
     );
 
-    try {
-      const result = await idempotentHandler({ key: idempotencyKey });
+    // The payload fingerprint covers what makes two requests the same operation. The body is read
+    // from a clone, so c.req.raw stays readable; if something already read the body, from Hono's cache.
+    const url = new URL(c.req.url);
+    const readBody = () => (c.req.raw.bodyUsed ? c.req.arrayBuffer() : c.req.raw.clone().arrayBuffer());
+    const event = config.payloadValidationEnabled
+      ? {
+          key: idempotencyKey,
+          request: [
+            c.req.method,
+            url.pathname + url.search,
+            toBase64(await crypto.subtle.digest("SHA-256", await readBody())),
+          ],
+        }
+      : { key: idempotencyKey };
 
-      // If the result came from cache (handler did not run this time),
-      // reconstruct the response from the stored data.
+    try {
+      const stored = await idempotentHandler(event);
       if (!handlerRan) {
-        c.res = new Response(result.body, {
-          status: result.status,
-          headers: { "content-type": result.contentType },
-        });
+        try {
+          c.res = toResponse(stored);
+        } catch (error) {
+          // Includes a body that is not base64 or a status Response rejects.
+          throw new IdempotencyMalformedRecordError(idempotencyKey, { cause: error });
+        }
       }
     } catch (error) {
-      // IdempotencyConflictError means a duplicate request is
-      // already in progress — return 409 Conflict.
-      if (error instanceof Error && error.name === "IdempotencyConflictError") {
-        c.res = new Response(JSON.stringify({ error: "Request is already being processed" }), {
-          status: 409,
-          headers: { "content-type": "application/json" },
-        });
+      if (error === notStored) {
+        return;
+      }
+      const name = error instanceof Error ? error.name : "";
+      if (name === "IdempotencyConflictError") {
+        c.res = c.json({ error: "A request with this idempotency key is already being processed" }, 409);
+        return;
+      }
+      if (name === "IdempotencyPayloadMismatchError") {
+        c.res = c.json({ error: "This idempotency key was already used with a different request" }, 422);
+        return;
+      }
+      if (name === "IdempotencyMalformedRecordError") {
+        // The handler may already have run for this key, so it does not run again.
+        c.res = c.json({ error: "The stored record for this idempotency key cannot be read" }, 500);
         return;
       }
       throw error;

@@ -1,7 +1,7 @@
 {
   "name": "@workers-powertools/idempotency",
   "version": "0.2.0",
-  "description": "Exactly-once execution with pluggable persistence for Cloudflare Workers",
+  "description": "Run a function once per idempotency key, with KV and D1 persistence, for Cloudflare Workers",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

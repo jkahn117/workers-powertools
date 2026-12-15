@@ -138,18 +138,49 @@ With `requestMetrics: true`, `request_duration` and `request_count` write `route
 
 ### `injectIdempotency(options)`
 
-Checks idempotency before the handler runs. If a completed record exists, returns the stored response. Concurrent duplicates receive 409 Conflict.
+Runs the downstream handler once per idempotency key, taken from a request header, and replays the stored response to later requests with the same key. It uses [`makeIdempotent`](../idempotency), so the guarantees and limits there apply here, including the weaker guarantee of the KV layer.
 
-Apply per-route to state-mutating endpoints only:
+| Option | Default | Description |
+| --- | --- | --- |
+| `persistenceLayer` | (required) | A D1, KV or custom `PersistenceLayer`. |
+| `expiresAfterSeconds` | `3600` | How long a stored response is replayed. |
+| `inProgressExpiresAfterSeconds` | `60` | How long a request's claim blocks the key. Set it above the longest time the handler runs; after it, a retry can run the handler alongside the first request. |
+| `payloadValidationEnabled` | `true` | Answer 422 when a key is reused with a different method, path, query string or body. |
+| `headerName` | `"idempotency-key"` | The request header that carries the key. |
+| `config` |  | Deprecated. An `IdempotencyConfig`, as in 0.x; only its two lifetimes are read, and the options above take precedence. Its `payloadValidationEnabled` and `eventKeyPath` are ignored. |
+
+What happens to a request:
+
+- **No header, or an empty one:** the handler runs as if the middleware were not there. Nothing is stored.
+- **First request with a key:** the handler runs. A response with a status below 400 is stored: the status, the headers except `Set-Cookie`, and the body, byte for byte. A response of 400 or above, or a thrown error, is not stored and the key is released, so a retry runs the handler again. That includes an error that a custom `onError` turned into a 2xx.
+- **Repeat after success:** the stored response is returned and the handler does not run.
+- **Repeat while the first is still running:** 409 Conflict, whatever the body.
+- **Same key, different request:** with payload validation on (the default), 422 Unprocessable Content when the method, path, query string or body differs from the first request's.
+- **Stored record that cannot be read:** 500 with `{"error": "The stored record for this idempotency key cannot be read"}`, and the handler does not run, because it may already have run for this key. The key stays blocked until the record expires or is deleted; see [removing a stored record](../idempotency#removing-a-stored-record). A storage outage is not caught: it reaches your `onError`.
+
+These statuses follow the IETF [Idempotency-Key header draft](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header), except the 500, which the draft does not cover.
+
+Things to know:
+
+- Keys are shared by every route that uses the same persistence layer, and by every caller. A client that sends another client's key with the same request gets that client's stored response. Use unguessable keys, such as UUIDs, and give routes or tenants that must not share keys separate persistence layers (a different `keyPrefix` or `tableName`).
+- With payload validation on, the middleware reads the request body from a clone of `c.req.raw` to hash it, so the body is buffered in memory. Handlers can still read it any way, including `c.req.raw.json()`.
+- The whole response body is buffered to store it. Do not use this middleware on streaming routes.
+- The stored body is base64, which adds a third. With D1's 2,000,000-byte row limit that leaves room for a body of about 1.5 MB with its headers; with KV's 25 MiB value limit, about 18 MiB. When the response cannot be stored, it is still returned to the client, retries get 409 until `inProgressExpiresAfterSeconds` passes, and then the handler runs again. The key is not released straight away, because the handler has already done its work and a retry would do it again; keep responses on these routes small, for example an ID and a status.
+- Responses stored by 0.x are still replayed until they expire, with only their content type.
+
+Apply it per route, to state-changing endpoints only:
 
 ```typescript
 import { injectIdempotency } from "@workers-powertools/hono";
+import { D1PersistenceLayer } from "@workers-powertools/idempotency/d1";
+
+let persistenceLayer: D1PersistenceLayer | undefined;
 
 app.post(
   "/orders",
   async (c, next) => {
-    persistenceLayer ??= new KVPersistenceLayer({ binding: c.env.IDEMPOTENCY_KV });
-    return injectIdempotency({ persistenceLayer, config: idempotencyConfig })(c, next);
+    persistenceLayer ??= new D1PersistenceLayer({ binding: c.env.DB });
+    return injectIdempotency({ persistenceLayer, inProgressExpiresAfterSeconds: 120 })(c, next);
   },
   async (c) => {
     const body = await c.req.json();
@@ -170,18 +201,13 @@ import {
   type LoggerVariables,
   type MetricsVariables,
 } from "@workers-powertools/hono";
-import { IdempotencyConfig } from "@workers-powertools/idempotency";
-import { KVPersistenceLayer } from "@workers-powertools/idempotency/kv";
+import { D1PersistenceLayer } from "@workers-powertools/idempotency/d1";
 
 const definitions = defineMetrics({
   orderCreated: { unit: MetricUnit.Count, dimensions: ["source"] },
 });
 
-let persistenceLayer: KVPersistenceLayer | undefined;
-const idempotencyConfig = new IdempotencyConfig({
-  eventKeyPath: "$",
-  expiresAfterSeconds: 3600,
-});
+let persistenceLayer: D1PersistenceLayer | undefined;
 
 const app = new Hono<{ Bindings: Env; Variables: LoggerVariables & MetricsVariables<typeof definitions> }>();
 
@@ -202,8 +228,8 @@ app.get("/hello", (c) => {
 app.post(
   "/orders",
   async (c, next) => {
-    persistenceLayer ??= new KVPersistenceLayer({ binding: c.env.IDEMPOTENCY_KV });
-    return injectIdempotency({ persistenceLayer, config: idempotencyConfig })(c, next);
+    persistenceLayer ??= new D1PersistenceLayer({ binding: c.env.DB });
+    return injectIdempotency({ persistenceLayer })(c, next);
   },
   async (c) => {
     const body = await c.req.json<{ orderId: string }>();

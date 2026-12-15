@@ -1,25 +1,50 @@
+import { IdempotencyInvalidEventError } from "./errors";
+
 /**
- * Extract a value from a nested object using dot-notation path.
+ * Extract the idempotency key from an event using a dot-notation path, reading own properties only.
  * e.g., extractKeyFromEvent({ body: { orderId: "123" } }, "body.orderId") => "123"
+ *
+ * An object or array at the path is serialised with sorted keys, so compound keys stay distinct.
  */
 export function extractKeyFromEvent(event: unknown, keyPath: string): string {
-  const parts = keyPath.split(".");
   let current: unknown = event;
 
-  for (const part of parts) {
-    if (current === null || current === undefined || typeof current !== "object") {
-      throw new Error(`Cannot extract idempotency key: path "${keyPath}" not found in event.`);
-    }
-    // Any non-null object is read by key.
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    current = (current as Record<string, unknown>)[part];
+  for (const part of keyPath.split(".")) {
+    // Own data properties only: no inherited members, and no getters run.
+    current =
+      typeof current === "object" && current !== null
+        ? Object.getOwnPropertyDescriptor(current, part)?.value
+        : undefined;
   }
 
-  if (current === null || current === undefined) {
-    throw new Error(`Idempotency key at path "${keyPath}" is null or undefined.`);
+  if (current === undefined || current === null || current === "") {
+    throw new IdempotencyInvalidEventError(
+      `Cannot extract idempotency key: path "${keyPath}" is missing, null or empty in the event.`,
+    );
   }
 
-  return String(current);
+  return typeof current === "object" ? canonicalJson(current) : String(current);
+}
+
+/**
+ * JSON with object keys sorted, so equal payloads built in a different order serialise alike.
+ * Throws `IdempotencyInvalidEventError` for a BigInt or a circular reference.
+ */
+export function canonicalJson(value: unknown): string {
+  try {
+    return String(
+      JSON.stringify(value, (_key, nested: unknown) =>
+        typeof nested === "object" && nested !== null && !Array.isArray(nested)
+          ? Object.fromEntries(Object.entries(nested).sort(([a], [b]) => (a < b ? -1 : 1)))
+          : nested,
+      ),
+    );
+  } catch (error) {
+    throw new IdempotencyInvalidEventError(
+      "Idempotency: the event cannot be serialised to JSON; it holds a BigInt or a circular reference.",
+      { cause: error },
+    );
+  }
 }
 
 /**
@@ -27,10 +52,7 @@ export function extractKeyFromEvent(event: unknown, keyPath: string): string {
  * Uses the Web Crypto API available in the Workers runtime.
  */
 export async function hashPayload(value: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(value);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  const hashBuffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
 
-  return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+  return Array.from(new Uint8Array(hashBuffer), (b) => b.toString(16).padStart(2, "0")).join("");
 }
