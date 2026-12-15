@@ -50,3 +50,7 @@ Observability and reliability libraries for Cloudflare Workers: a request-scoped
 ## Decisions
 
 Before changing an area, read its entries in `docs/decisions.md`.
+
+## Tickets
+
+Tickets are GitHub issues on `jkahn117/workers-powertools`. Label each with one of the five triage roles: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` or `wontfix`.
